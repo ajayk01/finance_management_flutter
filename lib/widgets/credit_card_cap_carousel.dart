@@ -35,12 +35,12 @@ class _CreditCardCapOverview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final usedAmount = cap.capCurrentAmount;
-    final totalSpend = cap.capCurrentSpend;
-    final totalAmount = cap.capTotalAmount;
+    final rewards = cap.capCurrentAmount;
+    final statementSpend = cap.capCurrentSpend;
+    final rewardCap = cap.capTotalAmount;
     final remainingAmount = cap.remainingAmount.clamp(0, double.infinity);
     final utilization =
-        totalAmount <= 0 ? 0.0 : (usedAmount / totalAmount).clamp(0.0, 1.0);
+        rewardCap <= 0 ? 0.0 : (rewards / rewardCap).clamp(0.0, 1.0);
 
     return Container(
       width: double.infinity,
@@ -72,7 +72,7 @@ class _CreditCardCapOverview extends StatelessWidget {
                     style: const TextStyle(
                         fontSize: 15, fontWeight: FontWeight.w700)),
               ),
-                Text('${formatINR(totalSpend, decimals: 0)} spend',
+              Text('${formatINR(statementSpend, decimals: 0)} statement spend',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -100,20 +100,28 @@ class _CreditCardCapOverview extends StatelessWidget {
                 runSpacing: 12,
                 children: [
                   _Metric(
-                      label: 'Total amount',
-                      amount: totalAmount,
+                      label: 'Reward cap',
+                      amount: rewardCap,
                       color: const Color(0xFF1E293B),
-                      width: itemWidth),
+                      width: itemWidth,
+                      isCurrency: false),
                   _Metric(
-                      label: 'Used',
-                      amount: usedAmount,
+                      label: 'Statement spend',
+                      amount: statementSpend,
                       color: const Color(0xFF2563EB),
                       width: itemWidth),
                   _Metric(
-                      label: 'Remaining',
+                      label: 'Rewards remaining',
                       amount: remainingAmount.toDouble(),
                       color: const Color(0xFF16A34A),
-                      width: itemWidth),
+                      width: itemWidth,
+                      isCurrency: false),
+                  _Metric(
+                      label: 'Statement rewards',
+                      amount: rewards,
+                      color: const Color(0xFFF59E0B),
+                      width: itemWidth,
+                      isCurrency: false),
                 ],
               );
             },
@@ -130,12 +138,14 @@ class _Metric extends StatelessWidget {
     required this.amount,
     required this.color,
     required this.width,
+    this.isCurrency = true,
   });
 
   final String label;
   final double amount;
   final Color color;
   final double width;
+  final bool isCurrency;
 
   @override
   Widget build(BuildContext context) {
@@ -147,7 +157,10 @@ class _Metric extends StatelessWidget {
           Text(label,
               style: TextStyle(fontSize: 12, color: Colors.grey.shade500)),
           const SizedBox(height: 3),
-          Text(formatINR(amount, decimals: 0),
+          Text(
+              isCurrency
+                  ? formatINR(amount, decimals: 0)
+                  : amount.toStringAsFixed(0),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

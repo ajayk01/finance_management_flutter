@@ -694,6 +694,9 @@ INSERT INTO CreditCardTransactions (
     return _ChargesCategoryIds(categoryId: catId.toString(), subCategoryId: subId?.toString());
   }
 
+  static Future<int> readLastInsertId(MySqlService service) =>
+      _readLastInsertId(service);
+
   static Future<int> _readLastInsertId(MySqlService service) async {
     final result = await service.executeReadQuery('SELECT LAST_INSERT_ID() AS id');
     final rows = (result['rows'] as List? ?? const <dynamic>[]);

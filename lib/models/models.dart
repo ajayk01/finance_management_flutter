@@ -129,6 +129,8 @@ class TransactionModel {
   final String? splitType;
   final String? mccCodeId;
   final String? creditCardCapId;
+  final String? fromAccountId;
+  final String? toAccountId;
 
   TransactionModel({
     required this.id,
@@ -157,6 +159,8 @@ class TransactionModel {
     this.splitType,
     this.mccCodeId,
     this.creditCardCapId,
+    this.fromAccountId,
+    this.toAccountId,
   });
 
   factory TransactionModel.fromJson(Map<String, dynamic> json) {
@@ -194,6 +198,8 @@ class TransactionModel {
         splitType: json['splitType']?.toString(),
         mccCodeId: json['mccCodeId']?.toString(),
         creditCardCapId: json['creditCardCapId']?.toString(),
+        fromAccountId: json['fromAccountId']?.toString(),
+        toAccountId: json['toAccountId']?.toString(),
       );
   }
 

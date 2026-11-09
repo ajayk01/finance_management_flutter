@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/models.dart';
-import '../services/api_service.dart';
 import '../services/app_data_cache.dart';
+import '../services/direct_sql_service.dart';
 
 class AddCreditCapSheet extends StatefulWidget {
   const AddCreditCapSheet({super.key});
@@ -21,7 +21,6 @@ class AddCreditCapSheet extends StatefulWidget {
 
 class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
   final _formKey = GlobalKey<FormState>();
-  final _api = ApiService();
   final _cache = AppDataCache();
 
   final _capNameController = TextEditingController();
@@ -80,7 +79,7 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
       final rewardPer =
           double.tryParse(_rewardPerAmountController.text.trim()) ?? 100;
 
-      await _api.createCreditCardCap(
+      await DirectSqlService.createCreditCardCap(
         creditCardId: _selectedCard!.id,
         capName: _capNameController.text.trim(),
         capTotalAmount: totalAmount,

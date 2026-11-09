@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'services/backup_scheduler_service.dart';
+import 'services/mysql_service.dart';
 import 'screens/splash_screen.dart';
 import 'screens/home_screen.dart';
 
@@ -25,7 +26,27 @@ class FinanceApp extends StatefulWidget {
   State<FinanceApp> createState() => _FinanceAppState();
 }
 
-class _FinanceAppState extends State<FinanceApp> {
+class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // The OS drops idle sockets in background; reconnect rather than wait on a dead one.
+    if (state == AppLifecycleState.resumed) {
+      MySqlService().invalidateIfIdle(const Duration(seconds: 30));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(

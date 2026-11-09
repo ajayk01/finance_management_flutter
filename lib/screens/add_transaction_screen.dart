@@ -103,6 +103,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   void _applyPrefill() {
     final tx = widget.prefill;
     if (tx == null) return;
+    if (widget.isEdit) _selectedType = 1;
     switch (tx.type.toLowerCase()) {
       case 'income':
         _selectedType = 0;
@@ -162,6 +163,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     // MCC Code (if credit card transaction)
     if (tx.mccCodeId != null && tx.mccCodeId!.isNotEmpty) {
       _selectedMccCodeId = tx.mccCodeId!;
+    }
+    if (tx.creditCardCapId != null && tx.creditCardCapId!.isNotEmpty) {
+      _selectedCreditCardCapId = tx.creditCardCapId!;
     }
 
     // Splitwise details
@@ -512,9 +516,29 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     return items;
   }
 
+  bool get _isTransferOrInvestment => _selectedType == 2 || _selectedType == 3;
+
   CreditCardAccount? get _selectedCreditCardAccount {
-    return _creditCards.where((c) => c.name == _selectedAccount).firstOrNull;
+    final accountName =
+        _isTransferOrInvestment ? _selectedFromAccount : _selectedAccount;
+    return _creditCards.where((c) => c.name == accountName).firstOrNull;
   }
+
+  String? get _transferCapId =>
+      _isTransferOrInvestment && _selectedCreditCardAccount != null
+          ? (_selectedCreditCardCapId.trim().isEmpty
+              ? null
+              : _selectedCreditCardCapId)
+          : null;
+
+  String? get _transferMccCodeId =>
+      _isTransferOrInvestment && _selectedCreditCardAccount != null
+          ? (_selectedMccCodeId.trim().isEmpty ? null : _selectedMccCodeId)
+          : null;
+
+  bool get _showCardRewardFields => _isTransferOrInvestment
+      ? _selectedCreditCardAccount != null
+      : _selectedType == 1 && _isCreditCard;
 
   String _accountIdForName(String accountName) {
     final bank = _bankAccounts.where((b) => b.name == accountName).firstOrNull;
@@ -709,7 +733,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
         _selectedTime.minute,
       );
       final dateStr =
-          '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
+          '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}'
+          '${widget.isEdit ? ' ${_selectedTime.hour.toString().padLeft(2, '0')}:${_selectedTime.minute.toString().padLeft(2, '0')}:00' : ''}';
 
       final catObj = _apiCategories.firstWhere(
         (c) => c.name == _selectedCategory,
@@ -838,7 +863,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               mccCodeId: _selectedMccCodeId.trim().isNotEmpty
                   ? _selectedMccCodeId
                   : null,
-                updateSplitwise: _showSplitwise,
+              updateSplitwise: _showSplitwise,
               includeSplitwise: body['includeSplitwise'] == true,
               splitwiseGroupId: body['splitwiseGroupId']?.toString(),
               splitwiseUserIds: (body['splitwiseUserIds'] as List?)
@@ -860,6 +885,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               toAccountId: _accountIdForName(_selectedToAccount),
               notes: _descController.text,
               date: transactionDate,
+              capId: _transferCapId,
+              mccCodeId: _transferMccCodeId,
             );
             break;
           case 3:
@@ -874,6 +901,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               investmentAccountId: investmentAccount.id,
               notes: _descController.text,
               date: transactionDate,
+              capId: _transferCapId,
+              mccCodeId: _transferMccCodeId,
             );
             break;
         }
@@ -979,6 +1008,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
             toAccountId: _accountIdForName(_selectedToAccount),
             notes: _descController.text,
             date: transactionDate,
+            capId: _transferCapId,
+            mccCodeId: _transferMccCodeId,
           );
           break;
         case 3: // Investment
@@ -992,6 +1023,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
             investmentAccountId: inv.id,
             notes: _descController.text,
             date: transactionDate,
+            capId: _transferCapId,
+            mccCodeId: _transferMccCodeId,
           );
           break;
       }
@@ -1239,12 +1272,19 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                       value: _selectedFromAccount,
                       icon: Icons.account_balance_outlined,
                       onTap: widget.fromNotification ||
+                              widget.isEdit ||
                               widget.lockFields.contains('account')
                           ? null
                           : () => _showFromAccountPicker(),
                       errorText: _fromAccountError,
                     ),
                     const SizedBox(height: 16),
+                    if (_showCardRewardFields) ...[
+                      _buildCreditCardCapField(),
+                      const SizedBox(height: 16),
+                      _buildMccCodeField(),
+                      const SizedBox(height: 16),
+                    ],
                     // To Account
                     _buildTappableField(
                       label: 'To Account',
@@ -1266,6 +1306,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                           ? Icons.credit_card
                           : Icons.account_balance_outlined,
                       onTap: widget.fromNotification ||
+                              widget.isEdit ||
                               widget.lockFields.contains('account')
                           ? null
                           : () => _showAccountPicker(),
@@ -1463,6 +1504,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                     }
                   }
                   final cats = _categories;
+                  _syncSelectedCapWithAccount();
                   if (cats.isNotEmpty) {
                     _selectedCategory = cats.first;
                     final subs =
@@ -1619,7 +1661,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
 
   // ── Date & Time Field ──
   Widget _buildDateTimeField() {
-    final locked = widget.fromNotification;
+    final locked = widget.fromNotification || widget.isEdit;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1774,8 +1816,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     final selectedCap = _selectedCreditCardCap;
     final hasCaps = caps.isNotEmpty;
 
-    final remainingAmount = selectedCap?.remainingAmount ?? 0;
-    final usedAmount = selectedCap?.capCurrentAmount ?? 0;
+    final remainingRewards = selectedCap?.remainingAmount ?? 0;
+    final earnedRewards = selectedCap?.capCurrentAmount ?? 0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1806,7 +1848,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                   children: [
                     Text(
                       hasCaps
-                          ? 'Cap Total: ₹${(selectedCap?.capTotalAmount ?? 0).toStringAsFixed(2)}'
+                          ? 'Reward cap: ${(selectedCap?.capTotalAmount ?? 0).toStringAsFixed(0)} points'
                           : 'No caps configured for this card',
                       style: const TextStyle(
                         fontSize: 13,
@@ -1816,7 +1858,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                     ),
                     Text(
                       hasCaps
-                          ? 'Available: ₹${remainingAmount.toStringAsFixed(2)} • Used: ₹${usedAmount.toStringAsFixed(2)}'
+                          ? 'Remaining: ${remainingRewards.toStringAsFixed(0)} • Earned: ${earnedRewards.toStringAsFixed(0)} points'
                           : 'Add caps in Credit Card Caps setup',
                       style: TextStyle(
                         fontSize: 11,
@@ -2253,6 +2295,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
         setState(() {
           _selectedFromAccount = val;
           _fromAccountError = null;
+          _syncSelectedCapWithAccount();
         });
       },
     );

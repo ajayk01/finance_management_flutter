@@ -26,7 +26,8 @@ class _TransactionDetailScreenState extends State<TransactionDetailScreen> {
 
   Future<void> _fetchTransaction() async {
     try {
-      final tx = await DirectSqlService.getTransactionById(widget.transactionId);
+      final tx =
+          await DirectSqlService.getTransactionById(widget.transactionId);
       if (tx == null) {
         throw StateError('Transaction not found');
       }
@@ -35,8 +36,7 @@ class _TransactionDetailScreenState extends State<TransactionDetailScreen> {
         final mccCodes = await DirectSqlService.getAllMCCCodes();
         for (final mccCode in mccCodes) {
           if (mccCode['id']?.toString() == tx.mccCodeId) {
-            mccDetails =
-                '${mccCode['mcc_code']} - ${mccCode['name']}';
+            mccDetails = '${mccCode['mcc_code']} - ${mccCode['name']}';
             break;
           }
         }
@@ -73,8 +73,7 @@ class _TransactionDetailScreenState extends State<TransactionDetailScreen> {
                       Icon(Icons.error_outline,
                           size: 48, color: colorScheme.error),
                       const SizedBox(height: 12),
-                      Text(_error!,
-                          style: TextStyle(color: colorScheme.error)),
+                      Text(_error!, style: TextStyle(color: colorScheme.error)),
                     ],
                   ),
                 )
@@ -197,6 +196,18 @@ class _TransactionDetailScreenState extends State<TransactionDetailScreen> {
                 _buildRow(Icons.subdirectory_arrow_right, 'Sub Category',
                     tx.subCategory!, colorScheme),
             ]),
+
+          if (tx.rewards > 0) ...[
+            const SizedBox(height: 12),
+            _buildCard(context, [
+              _buildRow(
+                Icons.workspace_premium_outlined,
+                'Reward points',
+                '${tx.rewards.toStringAsFixed(0)}${tx.rewardsName.isEmpty ? '' : ' (${tx.rewardsName})'}',
+                colorScheme,
+              ),
+            ]),
+          ],
 
           if (_mccDetails != null || (tx.mccCodeId?.isNotEmpty ?? false)) ...[
             const SizedBox(height: 12),

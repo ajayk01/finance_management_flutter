@@ -23,6 +23,7 @@ class Transaction {
   final String? avatarUrl;
   final String account;
   final TransactionModel? model;
+  final double? closingBalance;
 
   const Transaction({
     required this.title,
@@ -35,6 +36,7 @@ class Transaction {
     this.avatarUrl,
     this.account = 'Chase Bank',
     this.model,
+    this.closingBalance,
   });
 
   String get typeLabel {
@@ -80,7 +82,14 @@ class _SpendCategory {
 class TransactionScreen extends StatefulWidget {
   final String? initialAccount;
 
-  const TransactionScreen({super.key, this.initialAccount});
+  /// Bump to make the screen reload after a transaction is added elsewhere.
+  final int refreshToken;
+
+  const TransactionScreen({
+    super.key,
+    this.initialAccount,
+    this.refreshToken = 0,
+  });
 
   @override
   State<TransactionScreen> createState() => _TransactionScreenState();
@@ -92,11 +101,13 @@ class _TransactionScreenState extends State<TransactionScreen> {
   String _selectedAccount = 'All';
 
   bool _loading = true;
+  int _loadSeq = 0;
   bool _deleting = false;
   List<TransactionModel> _transactions = [];
   List<BankAccount> _bankAccounts = [];
   List<CreditCardAccount> _creditCardAccounts = [];
   List<CreditCardCap> _creditCardCaps = [];
+  Map<String, double> _bankBalancesAtMonthEnd = {};
   Map<String, double> _apiExpenseByCategory = {};
   Map<String, double> _apiIncomeByCategory = {};
   double _totalIncome = 0;
@@ -116,19 +127,27 @@ class _TransactionScreenState extends State<TransactionScreen> {
     _loadTransactions();
   }
 
+  @override
+  void didUpdateWidget(TransactionScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refreshToken != oldWidget.refreshToken) {
+      _refreshTransactions();
+    }
+  }
+
   Future<void> _loadTransactions() async {
     final month = DateFormat('MMM').format(_currentDate).toLowerCase();
     final year = _currentDate.year.toString();
     final cache = AppDataCache();
 
     final cachedMonthlyExp =
-      cache.getCachedMonthlyExpenseByCategory(month, year) ?? {};
+        cache.getCachedMonthlyExpenseByCategory(month, year) ?? {};
     final cachedMonthlyInc =
-      cache.getCachedMonthlyIncomeByCategory(month, year) ?? {};
+        cache.getCachedMonthlyIncomeByCategory(month, year) ?? {};
     final cachedTotalIncome = cache.getCachedTotalIncome(month, year) ?? 0;
     final cachedTotalExpense = cache.getCachedTotalExpense(month, year) ?? 0;
     final cachedTotalInvestment =
-      cache.getCachedTotalInvestment(month, year) ?? 0;
+        cache.getCachedTotalInvestment(month, year) ?? 0;
 
     // Show cached data immediately as placeholder (non-blocking)
     if (cache.hasTransactionCache(month, year)) {
@@ -150,7 +169,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
         _totalInvestment = cachedTotalInvestment;
         _loading = false;
       });
-    } else if (cache.hasAccountsSnapshot || cache.hasMonthlySummaryCache(month, year)) {
+    } else if (cache.hasAccountsSnapshot ||
+        cache.hasMonthlySummaryCache(month, year)) {
       // Show available summary/account cache while transactions are loading.
       setState(() {
         _bankAccounts = cache.bankAccounts;
@@ -172,49 +192,36 @@ class _TransactionScreenState extends State<TransactionScreen> {
 
   Future<void> _fetchAndUpdateTransactions(
       String month, String year, AppDataCache cache) async {
+    final loadSeq = ++_loadSeq;
     try {
       final shouldFetchAccounts = !cache.hasAccountsSnapshot;
       final shouldFetchMonthly = !cache.hasMonthlySummaryCache(month, year);
 
-      final requests = <Future<dynamic>>[
-        DirectSqlService.getAllTransactions(month, year),
-        DirectSqlService.getAllCreditCardCaps(referenceDate: _currentDate),
-      ];
-      if (shouldFetchAccounts) {
-        requests.add(DirectSqlService.getAllActiveAccounts());
-      }
-      if (shouldFetchMonthly) {
-        requests.add(DirectSqlService.getExpenseCategories(month, year));
-      }
-
-      final results = await Future.wait(requests);
-
-      var resultIdx = 0;
-      final txList = results[resultIdx++] as List<TransactionModel>;
-      final creditCardCaps = results[resultIdx++] as List<CreditCardCap>;
-      ActiveAccountsResult? accountsData;
-      ({
+      // Single shared DB connection: parallel queries queue and can time out,
+      // which left the previous month's list on screen. Run them in sequence.
+      final txList = await DirectSqlService.getAllTransactions(month, year);
+      final creditCardCaps = await DirectSqlService.getAllCreditCardCaps(
+          referenceDate: _currentDate);
+      final bankBalancesAtMonthEnd =
+          await DirectSqlService.getBankBalancesAtMonthEnd(month, year)
+              .catchError((_) => <String, double>{});
+      final ActiveAccountsResult? accountsData = shouldFetchAccounts
+          ? await DirectSqlService.getAllActiveAccounts()
+          : null;
+      final ({
         List<Category> categories,
         double totalIncome,
         double totalExpense,
         double totalInvestment
-      })? monthlyData;
+      })? monthlyData = shouldFetchMonthly
+          ? await DirectSqlService.getExpenseCategories(month, year)
+          : null;
 
-      if (shouldFetchAccounts) {
-        accountsData = results[resultIdx++] as ActiveAccountsResult;
-      }
-      if (shouldFetchMonthly) {
-        monthlyData = results[resultIdx++] as ({
-          List<Category> categories,
-          double totalIncome,
-          double totalExpense,
-          double totalInvestment
-        });
-      }
+      // A newer month selection superseded this request.
+      if (loadSeq != _loadSeq) return;
 
       // Update cache with fresh accounts
-      if (accountsData != null) 
-      {
+      if (accountsData != null) {
         cache.updateAccountsFromModels(
           bankAccounts: accountsData.bankAccounts,
           creditCardAccounts: accountsData.creditCardAccounts,
@@ -282,12 +289,28 @@ class _TransactionScreenState extends State<TransactionScreen> {
       // Store credit card caps in cache
       cache.setCreditCardCaps(creditCardCaps);
 
+      final selectedCard = cards
+          .where((account) => account.name == _selectedAccount)
+          .firstOrNull;
+      if (selectedCard != null && _statementCard?.id != selectedCard.id) {
+        if (mounted) {
+          setState(() {
+            _bankAccounts = banks;
+            _creditCardAccounts = cards;
+          });
+        }
+        await _showStatementTransactions(selectedCard, _currentDate,
+            openCurrentCycle: true);
+        return;
+      }
+
       if (mounted) {
         setState(() {
           _transactions = txList;
           _bankAccounts = banks;
           _creditCardAccounts = cards;
           _creditCardCaps = creditCardCaps;
+          _bankBalancesAtMonthEnd = bankBalancesAtMonthEnd;
           _apiExpenseByCategory = expByCat;
           _apiIncomeByCategory = incByCat;
           _totalIncome = totalIncome;
@@ -297,7 +320,14 @@ class _TransactionScreenState extends State<TransactionScreen> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted || loadSeq != _loadSeq) return;
+      setState(() {
+        _transactions = [];
+        _loading = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Unable to load transactions: $e')),
+      );
     }
   }
 
@@ -378,7 +408,30 @@ class _TransactionScreenState extends State<TransactionScreen> {
     }).toList();
   }
 
+  /// Closing balance after each transaction of the selected bank account.
+  /// Walks newest → oldest: the newest row closes at the month-end balance and
+  /// each older row closes at the previous row's closing minus its effect.
+  Map<String, double> get _closingBalanceByTransactionId {
+    final account =
+        _bankAccounts.where((a) => a.name == _selectedAccount).firstOrNull;
+    final monthEndBalance =
+        account == null ? null : _bankBalancesAtMonthEnd[account.id];
+    if (account == null || monthEndBalance == null) return const {};
+
+    final balances = <String, double>{};
+    var running = monthEndBalance;
+    for (final tx in _transactions) {
+      final isTo = tx.toAccountId == account.id;
+      final isFrom = tx.fromAccountId == account.id;
+      if (!isTo && !isFrom) continue;
+      balances[tx.id] = running;
+      running -= (isTo ? tx.amount : 0) - (isFrom ? tx.amount : 0);
+    }
+    return balances;
+  }
+
   List<DayGroup> get _filteredGroups {
+    final closingBalances = _closingBalanceByTransactionId;
     // Group API transactions by day
     var filtered = _transactions.toList();
 
@@ -439,10 +492,12 @@ class _TransactionScreenState extends State<TransactionScreen> {
                     : const Color(0xFFE0F2F1),
         account: tx.accountName ?? '',
         model: tx,
+        closingBalance: closingBalances[tx.id],
       ));
     }
 
-    final groups = <DayGroup>[];    final sortedDates = dayMap.keys.toList()..sort((a, b) => b.compareTo(a));
+    final groups = <DayGroup>[];
+    final sortedDates = dayMap.keys.toList()..sort((a, b) => b.compareTo(a));
     for (final dateStr in sortedDates) {
       try {
         final dt = DateTime.parse(dateStr);
@@ -503,19 +558,30 @@ class _TransactionScreenState extends State<TransactionScreen> {
       _statementStartDate = null;
       _statementEndDate = null;
       _statementTotalUsed = null;
+      _bankBalancesAtMonthEnd = {};
     });
     _loadTransactions();
   }
 
   Future<void> _showStatementTransactions(
     CreditCardAccount card,
-    DateTime statementMonth,
-  ) async {
+    DateTime statementMonth, {
+    bool openCurrentCycle = false,
+  }) async {
+    final loadSeq = ++_loadSeq;
     setState(() => _loading = true);
     try {
       final statementInfo =
           await DirectSqlService.getCreditCardStatementInfo(card.id);
       final billGenerationDate = statementInfo.billGenerationDate;
+      final now = DateTime.now();
+      // Past the bill day, today's spends belong to the cycle ending next month.
+      if (openCurrentCycle &&
+          statementMonth.year == now.year &&
+          statementMonth.month == now.month &&
+          now.day > billGenerationDate) {
+        statementMonth = DateTime(now.year, now.month + 1);
+      }
       final statementEndDate = DateTime(
         statementMonth.year,
         statementMonth.month,
@@ -526,22 +592,19 @@ class _TransactionScreenState extends State<TransactionScreen> {
         statementMonth.month - 1,
         billGenerationDate + 1,
       );
-      final results = await Future.wait([
-        DirectSqlService.getAllTransactions(
-          DateFormat('MMM').format(statementMonth).toLowerCase(),
-          statementMonth.year.toString(),
-          accountId: card.id,
-          fromDate: statementStartDate,
-          toDateExclusive: statementEndDate.add(const Duration(days: 1)),
-        ),
-        DirectSqlService.getAllCreditCardCaps(
-          creditCardId: card.id,
-          referenceDate: statementEndDate,
-        ),
-      ]);
-      final transactions = results[0] as List<TransactionModel>;
-      final statementCaps = results[1] as List<CreditCardCap>;
-      if (!mounted) return;
+      // Shared DB connection: run sequentially to avoid queue timeouts.
+      final transactions = await DirectSqlService.getAllTransactions(
+        DateFormat('MMM').format(statementMonth).toLowerCase(),
+        statementMonth.year.toString(),
+        accountId: card.id,
+        fromDate: statementStartDate,
+        toDateExclusive: statementEndDate.add(const Duration(days: 1)),
+      );
+      final statementCaps = await DirectSqlService.getAllCreditCardCaps(
+        creditCardId: card.id,
+        referenceDate: statementEndDate,
+      );
+      if (!mounted || loadSeq != _loadSeq) return;
       setState(() {
         _transactions = transactions;
         _creditCardCaps = statementCaps;
@@ -599,14 +662,24 @@ class _TransactionScreenState extends State<TransactionScreen> {
     }
   }
 
-  void _clearStatementTransactions() {
+  Future<void> _selectAccount(String accountName) async {
+    final selectedCard = _creditCardAccounts
+        .where((account) => account.name == accountName)
+        .firstOrNull;
     setState(() {
+      _selectedAccount = accountName;
       _statementCard = null;
       _statementStartDate = null;
       _statementEndDate = null;
       _statementTotalUsed = null;
     });
-    _loadTransactions();
+
+    if (selectedCard != null) {
+      await _showStatementTransactions(selectedCard, _currentDate,
+          openCurrentCycle: true);
+      return;
+    }
+    await _loadTransactions();
   }
 
   String get _formattedMonth {
@@ -627,6 +700,51 @@ class _TransactionScreenState extends State<TransactionScreen> {
     return '${months[_currentDate.month - 1]} ${_currentDate.year}';
   }
 
+  String get _topBarDateLabel {
+    final startDate = _statementStartDate;
+    final endDate = _statementEndDate;
+    if (startDate != null && endDate != null) {
+      return '${DateFormat('dd MMM yyyy').format(startDate)} - '
+          '${DateFormat('dd MMM yyyy').format(endDate)}';
+    }
+    return _formattedMonth;
+  }
+
+  Future<void> _selectTopBarDate() async {
+    final card = _statementCard;
+    if (card != null) {
+      await _selectStatementMonth(card);
+      return;
+    }
+
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _currentDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2030),
+      initialDatePickerMode: DatePickerMode.year,
+    );
+    if (picked != null) {
+      setState(() {
+        _currentDate = DateTime(picked.year, picked.month);
+      });
+      await _loadTransactions();
+    }
+  }
+
+  Future<void> _moveTopBarPeriod(int offset) async {
+    final card = _statementCard;
+    final endDate = _statementEndDate;
+    if (card != null && endDate != null) {
+      await _showStatementTransactions(
+        card,
+        DateTime(endDate.year, endDate.month + offset),
+      );
+      return;
+    }
+    _changeMonth(offset);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -645,21 +763,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
                 child: Row(
                   children: [
                     GestureDetector(
-                      onTap: () async {
-                        final picked = await showDatePicker(
-                          context: context,
-                          initialDate: _currentDate,
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime(2030),
-                          initialDatePickerMode: DatePickerMode.year,
-                        );
-                        if (picked != null) {
-                          setState(() {
-                            _currentDate = DateTime(picked.year, picked.month);
-                          });
-                          _loadTransactions();
-                        }
-                      },
+                      onTap: _selectTopBarDate,
                       child: Container(
                         width: 36,
                         height: 36,
@@ -672,28 +776,44 @@ class _TransactionScreenState extends State<TransactionScreen> {
                             size: 18, color: Colors.grey.shade700),
                       ),
                     ),
-                    const Spacer(),
-                    GestureDetector(
-                      onTap: () => _changeMonth(-1),
-                      child: Icon(Icons.chevron_left,
-                          size: 22, color: Colors.grey.shade700),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      _formattedMonth,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF1E293B),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          GestureDetector(
+                            onTap: () => _moveTopBarPeriod(-1),
+                            child: SizedBox(
+                              width: 36,
+                              height: 36,
+                              child: Icon(Icons.chevron_left,
+                                  size: 26, color: Colors.grey.shade700),
+                            ),
+                          ),
+                          Expanded(
+                            child: Text(
+                              _topBarDateLabel,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: _statementCard == null ? 15 : 13,
+                                fontWeight: FontWeight.w600,
+                                color: const Color(0xFF1E293B),
+                                height: 1.2,
+                              ),
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: () => _moveTopBarPeriod(1),
+                            child: SizedBox(
+                              width: 36,
+                              height: 36,
+                              child: Icon(Icons.chevron_right,
+                                  size: 26, color: Colors.grey.shade700),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    GestureDetector(
-                      onTap: () => _changeMonth(1),
-                      child: Icon(Icons.chevron_right,
-                          size: 22, color: Colors.grey.shade700),
-                    ),
-                    const Spacer(),
+                    const SizedBox(width: 8),
                     GestureDetector(
                       onTap: () => _showAccountFilter(context),
                       child: Container(
@@ -898,24 +1018,18 @@ class _TransactionScreenState extends State<TransactionScreen> {
                     builder: (context) {
                       final groups = _filteredGroups;
                       final selectedCard = _selectedCreditCard;
-                      final statementMode = _statementCard != null;
-                        final showSelectedCardCaps = selectedCard != null &&
+                      final showSelectedCardCaps = selectedCard != null &&
                           _creditCardCaps.any(
                               (cap) => cap.creditCardId == selectedCard.id);
-                      final statementHeaderCount = statementMode ? 1 : 0;
-                        final overviewCount =
-                          _selectedFilter == 'All' ? 1 : 0;
+                      final overviewCount = _selectedFilter == 'All' ? 1 : 0;
                       final capDetailsCount = showSelectedCardCaps ? 1 : 0;
                       return ListView.builder(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.symmetric(horizontal: 20),
                         itemCount:
-                            groups.length + statementHeaderCount + overviewCount + capDetailsCount,
+                            groups.length + overviewCount + capDetailsCount,
                         itemBuilder: (context, index) {
-                          if (statementHeaderCount == 1 && index == 0) {
-                            return _buildStatementHeader();
-                          }
-                          if (overviewCount == 1 && index == statementHeaderCount) {
+                          if (overviewCount == 1 && index == 0) {
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 20),
                               child: selectedCard == null
@@ -923,12 +1037,11 @@ class _TransactionScreenState extends State<TransactionScreen> {
                                   : _buildCreditCardOverview(selectedCard),
                             );
                           }
-                          if (capDetailsCount == 1 &&
-                              index == statementHeaderCount + overviewCount) {
+                          if (capDetailsCount == 1 && index == overviewCount) {
                             return _buildSelectedCreditCardCaps(selectedCard!);
                           }
                           final groupIndex =
-                              index - statementHeaderCount - overviewCount - capDetailsCount;
+                              index - overviewCount - capDetailsCount;
                           return _buildDayGroupWidget(groups[groupIndex]);
                         },
                       );
@@ -956,69 +1069,29 @@ class _TransactionScreenState extends State<TransactionScreen> {
     );
   }
 
-  Widget _buildStatementHeader() {
-    final card = _statementCard!;
-    final startDate = _statementStartDate!;
-    final endDate = _statementEndDate!;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 20),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: const Color(0xFFEFF6FF),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          children: [
-            const Icon(Icons.receipt_long_outlined, color: Color(0xFF2563EB)),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('${card.name} Statement',
-                      style: const TextStyle(fontWeight: FontWeight.w700)),
-                  Text(
-                    '${DateFormat('d MMM yyyy').format(startDate)} - ${DateFormat('d MMM yyyy').format(endDate)}',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              tooltip: 'Return to monthly transactions',
-              onPressed: _clearStatementTransactions,
-              icon: const Icon(Icons.close),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildCreditCardOverview(CreditCardAccount card) {
     final statementMode = _statementCard?.id == card.id;
     final totalLimit = card.totalLimit;
-    final cardTransactions = _transactions.where(
-      (transaction) => statementMode || transaction.accountId == card.id,
-    );
-    final totalUsed = statementMode
-      ? _statementTotalUsed ?? 0
-      : card.usedAmount.abs();
+    final totalUsed =
+        statementMode ? _statementTotalUsed ?? 0 : card.usedAmount.abs();
     final availableCredit =
-      (totalLimit - totalUsed).clamp(0, double.infinity).toDouble();
-    final cycleTotalRewards = cardTransactions.fold<double>(
+        (totalLimit - totalUsed).clamp(0, double.infinity).toDouble();
+    final statementCaps =
+        _creditCardCaps.where((cap) => cap.creditCardId == card.id).toList();
+    final cycleTotalRewards = statementCaps.fold<double>(
       0,
-      (total, transaction) => total + transaction.rewards,
+      (total, cap) => total + cap.capCurrentAmount,
     );
-    final currentMonthBaseRewards = cardTransactions.fold<double>(
-      0,
-      (total, transaction) => total + transaction.rewardsBase,
-    );
-    final currentMonthMultiplierRewards = cardTransactions.fold<double>(
-      0,
-      (total, transaction) => total + transaction.rewardsExtra,
-    );
+    final currentMonthBaseRewards =
+        statementCaps.where((cap) => cap.isBaseRewardCap).fold<double>(
+              0,
+              (total, cap) => total + cap.capCurrentAmount,
+            );
+    final currentMonthMultiplierRewards =
+        statementCaps.where((cap) => !cap.isBaseRewardCap).fold<double>(
+              0,
+              (total, cap) => total + cap.capCurrentAmount,
+            );
 
     return Container(
       width: double.infinity,
@@ -1072,7 +1145,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
                       children: [
                         Icon(Icons.receipt_long_outlined, size: 18),
                         SizedBox(width: 8),
-                        Text('View Statement Transactions'),
+                        Text('Select Statement Month'),
                       ],
                     ),
                   ),
@@ -1093,35 +1166,28 @@ class _TransactionScreenState extends State<TransactionScreen> {
                   _buildCreditCardMetric(
                       statementMode ? 'Statement available' : 'Available',
                       availableCredit,
-                      const Color(0xFF16A34A), itemWidth),
-                    _buildCreditCardMetric(
-                      statementMode
-                          ? 'Statement total rewards'
-                          : 'Current month total rewards',
-                      cycleTotalRewards,
-                      const Color(0xFF2563EB),
-                      itemWidth,
+                      const Color(0xFF16A34A),
+                      itemWidth),
+                  _buildCreditCardMetric('Statement total rewards',
+                      cycleTotalRewards, const Color(0xFF2563EB), itemWidth,
                       isCurrency: false),
-                    _buildCreditCardMetric(
-                      statementMode
-                          ? 'Statement base rewards'
-                          : 'Current month base rewards',
+                  _buildCreditCardMetric(
+                      'Statement base rewards',
                       currentMonthBaseRewards,
                       const Color(0xFF16A34A),
                       itemWidth,
                       isCurrency: false),
-                    _buildCreditCardMetric(
-                      statementMode
-                          ? 'Statement multiplier rewards'
-                          : 'Current month multiplier rewards',
+                  _buildCreditCardMetric(
+                      'Statement multiplier rewards',
                       currentMonthMultiplierRewards,
                       const Color(0xFFF59E0B),
                       itemWidth,
                       isCurrency: false),
-                    _buildCreditCardMetric(
+                  _buildCreditCardMetric(
                       statementMode ? 'Statement spend' : 'Total used',
                       totalUsed,
-                      const Color(0xFF0F766E), itemWidth),
+                      const Color(0xFF0F766E),
+                      itemWidth),
                 ],
               );
             },
@@ -1168,35 +1234,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
     final caps =
         _creditCardCaps.where((cap) => cap.creditCardId == card.id).toList();
     if (caps.isEmpty) return const SizedBox.shrink();
-    final cardTransactions = _transactions.where(
-      (transaction) => _statementCard?.id == card.id || transaction.accountId == card.id,
-    );
-    final transactionBasedCaps = caps.map((cap) {
-      final capTransactions = cardTransactions
-          .where((transaction) => transaction.creditCardCapId == cap.id);
-      final rewards = capTransactions.fold<double>(
-        0,
-        (total, transaction) => total + transaction.rewards,
-      );
-      final spend = capTransactions.fold<double>(
-        0,
-        (total, transaction) => total + transaction.amount.abs(),
-      );
-      return CreditCardCap(
-        id: cap.id,
-        creditCardId: cap.creditCardId,
-        capName: cap.capName,
-        capTotalAmount: cap.capTotalAmount,
-        capPercentage: cap.capPercentage,
-        capCurrentAmount: rewards,
-        capCurrentSpend: spend,
-        cardCurrentSpend: cap.cardCurrentSpend,
-        remainingAmount: cap.capTotalAmount - rewards,
-        totalRewards: cap.totalRewards,
-        rewardPerAmount: cap.rewardPerAmount,
-        isBaseRewardCap: cap.isBaseRewardCap,
-      );
-    }).toList();
     return Padding(
       padding: const EdgeInsets.only(bottom: 20),
       child: Column(
@@ -1206,7 +1243,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
               style:
                   const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
           const SizedBox(height: 10),
-          CreditCardCapCarousel(caps: transactionBasedCaps),
+          CreditCardCapCarousel(caps: caps),
         ],
       ),
     );
@@ -1266,8 +1303,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
                   if (_selectedAccount != 'All')
                     GestureDetector(
                       onTap: () {
-                        setState(() => _selectedAccount = 'All');
                         Navigator.pop(ctx);
+                        _selectAccount('All');
                       },
                       child: const Text(
                         'Clear',
@@ -1360,9 +1397,9 @@ class _TransactionScreenState extends State<TransactionScreen> {
       trailing: selected
           ? const Icon(Icons.check_circle, color: Color(0xFF3B3BF9), size: 22)
           : Icon(Icons.circle_outlined, color: Colors.grey.shade300, size: 22),
-      onTap: () {
-        setState(() => _selectedAccount = label);
+      onTap: () async {
         Navigator.pop(ctx);
+        await _selectAccount(label);
       },
     );
   }
@@ -1440,141 +1477,166 @@ class _TransactionScreenState extends State<TransactionScreen> {
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 10),
         child: Row(
-        children: [
-          // Icon / Avatar
-          if (t.avatarUrl != null)
-            CircleAvatar(
-              radius: 20,
-              backgroundImage: NetworkImage(t.avatarUrl!),
-            )
-          else
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: t.iconBg,
-                borderRadius: BorderRadius.circular(12),
+          children: [
+            // Icon / Avatar
+            if (t.avatarUrl != null)
+              CircleAvatar(
+                radius: 20,
+                backgroundImage: NetworkImage(t.avatarUrl!),
+              )
+            else
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: t.iconBg,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(t.icon, size: 20, color: t.iconColor),
               ),
-              child: Icon(t.icon, size: 20, color: t.iconColor),
+            const SizedBox(width: 12),
+            // Title + Subtitle
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Shows two lines; longer descriptions scroll vertically.
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 14 * 1.3 * 2),
+                    child: SingleChildScrollView(
+                      child: Text(
+                        t.title,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          height: 1.3,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF1E293B),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    t.subtitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.grey.shade500,
+                    ),
+                  ),
+                  if ((t.model?.rewards ?? 0) > 0) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '${t.model!.rewards.toStringAsFixed(0)} reward points${t.model!.rewardsName.isEmpty ? '' : ' (${t.model!.rewardsName})'}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF7C3AED),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          const SizedBox(width: 12),
-          // Title + Subtitle
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            // Amount + Type
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  t.title,
-                  style: const TextStyle(
+                  amountStr,
+                  style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
-                    color: Color(0xFF1E293B),
+                    color: amountColor,
                   ),
                 ),
+                if (t.closingBalance != null) ...[
+                  const SizedBox(height: 4),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEEF2FF),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      'Bal: ${t.closingBalance! < 0 ? '-' : ''}${formatINR(t.closingBalance!.abs())}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF3B3BF9),
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 2),
                 Text(
-                  t.subtitle,
+                  t.typeLabel,
                   style: TextStyle(
                     fontSize: 12,
                     color: Colors.grey.shade500,
                   ),
                 ),
-                if (_statementCard != null &&
-                    (t.model?.rewards ?? 0) > 0) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    '${t.model!.rewards.toStringAsFixed(0)} reward points${t.model!.rewardsName.isEmpty ? '' : ' (${t.model!.rewardsName})'}',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF7C3AED),
-                    ),
-                  ),
+              ],
+            ),
+            const SizedBox(width: 4),
+            // Actions popup
+            if (t.model != null)
+              PopupMenuButton<String>(
+                icon: Icon(Icons.more_vert,
+                    size: 20, color: Colors.grey.shade400),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                      value: 'edit',
+                      child: Row(
+                        children: [
+                          Icon(Icons.edit_outlined,
+                              size: 18, color: Color(0xFF3B3BF9)),
+                          SizedBox(width: 8),
+                          Text('Edit'),
+                        ],
+                      )),
+                  const PopupMenuItem(
+                      value: 'copy',
+                      child: Row(
+                        children: [
+                          Icon(Icons.copy_outlined,
+                              size: 18, color: Color(0xFF6B7280)),
+                          SizedBox(width: 8),
+                          Text('Copy as New'),
+                        ],
+                      )),
+                  const PopupMenuItem(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(Icons.delete_outline,
+                              size: 18, color: Color(0xFFEF4444)),
+                          SizedBox(width: 8),
+                          Text('Delete',
+                              style: TextStyle(color: Color(0xFFEF4444))),
+                        ],
+                      )),
                 ],
-              ],
-            ),
-          ),
-          // Amount + Type
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                amountStr,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: amountColor,
-                ),
+                onSelected: (action) {
+                  switch (action) {
+                    case 'edit':
+                      _showEditDialog(t.model!);
+                      break;
+                    case 'copy':
+                      _copyTransaction(t.model!);
+                      break;
+                    case 'delete':
+                      _deleteTransaction(t.model!);
+                      break;
+                  }
+                },
               ),
-              const SizedBox(height: 2),
-              Text(
-                t.typeLabel,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Colors.grey.shade500,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(width: 4),
-          // Actions popup
-          if (t.model != null)
-            PopupMenuButton<String>(
-              icon:
-                  Icon(Icons.more_vert, size: 20, color: Colors.grey.shade400),
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              itemBuilder: (_) => [
-                const PopupMenuItem(
-                    value: 'edit',
-                    child: Row(
-                      children: [
-                        Icon(Icons.edit_outlined,
-                            size: 18, color: Color(0xFF3B3BF9)),
-                        SizedBox(width: 8),
-                        Text('Edit'),
-                      ],
-                    )),
-                const PopupMenuItem(
-                    value: 'copy',
-                    child: Row(
-                      children: [
-                        Icon(Icons.copy_outlined,
-                            size: 18, color: Color(0xFF6B7280)),
-                        SizedBox(width: 8),
-                        Text('Copy as New'),
-                      ],
-                    )),
-                const PopupMenuItem(
-                    value: 'delete',
-                    child: Row(
-                      children: [
-                        Icon(Icons.delete_outline,
-                            size: 18, color: Color(0xFFEF4444)),
-                        SizedBox(width: 8),
-                        Text('Delete',
-                            style: TextStyle(color: Color(0xFFEF4444))),
-                      ],
-                    )),
-              ],
-              onSelected: (action) {
-                switch (action) {
-                  case 'edit':
-                    _showEditDialog(t.model!);
-                    break;
-                  case 'copy':
-                    _copyTransaction(t.model!);
-                    break;
-                  case 'delete':
-                    _deleteTransaction(t.model!);
-                    break;
-                }
-              },
-            ),
-        ],
+          ],
         ),
       ),
     );
@@ -1631,7 +1693,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
               const SizedBox(height: 18),
               Text(
                 tx.description.isEmpty ? 'Transaction details' : tx.description,
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 4),
               Text(
@@ -1641,7 +1704,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
               const SizedBox(height: 20),
               _buildTransactionDetailRow('Amount', formatINR(tx.amount.abs())),
               _buildTransactionDetailRow('Type', tx.type),
-              _buildTransactionDetailRow('Category', tx.category ?? 'Uncategorized'),
+              _buildTransactionDetailRow(
+                  'Category', tx.category ?? 'Uncategorized'),
               if (tx.subCategory != null && tx.subCategory!.isNotEmpty)
                 _buildTransactionDetailRow('Subcategory', tx.subCategory!),
               if (mccDetails != null || (tx.mccCodeId?.isNotEmpty ?? false))
@@ -1653,7 +1717,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
               const Text('Account details',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
-              _buildTransactionDetailRow('Account', tx.accountName ?? 'Not specified'),
+              _buildTransactionDetailRow(
+                  'Account', tx.accountName ?? 'Not specified'),
               if (tx.accountId != null && tx.accountId!.isNotEmpty)
                 _buildTransactionDetailRow('Account ID', tx.accountId!),
               if (tx.type.toLowerCase() == 'transfer' &&
@@ -1662,7 +1727,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
                 _buildTransactionDetailRow('To account', tx.subCategory!),
               if (tx.investmentAccountName != null &&
                   tx.investmentAccountName!.isNotEmpty)
-                _buildTransactionDetailRow('Investment account', tx.investmentAccountName!),
+                _buildTransactionDetailRow(
+                    'Investment account', tx.investmentAccountName!),
               const SizedBox(height: 20),
               const Text('Rewards',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
@@ -1678,11 +1744,14 @@ class _TransactionScreenState extends State<TransactionScreen> {
                     style: TextStyle(fontSize: 14, color: Colors.grey.shade500))
               else
                 ...tx.splitwiseDetails!.map((detail) {
-                  final splitwiseDetail = Map<String, dynamic>.from(detail as Map);
-                  final amount = _toDetailDouble(splitwiseDetail['splitedAmount']);
+                  final splitwiseDetail =
+                      Map<String, dynamic>.from(detail as Map);
+                  final amount =
+                      _toDetailDouble(splitwiseDetail['splitedAmount']);
                   final settled = splitwiseDetail['isSettled'] == true;
                   return _buildTransactionDetailRow(
-                    splitwiseDetail['friendName']?.toString() ?? 'Splitwise member',
+                    splitwiseDetail['friendName']?.toString() ??
+                        'Splitwise member',
                     '${formatINR(amount)} ${settled ? 'settled' : 'pending'}',
                   );
                 }),
@@ -1712,7 +1781,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
           Flexible(
             child: Text(value,
                 textAlign: TextAlign.end,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                style:
+                    const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
           ),
         ],
       ),
@@ -1789,9 +1859,18 @@ class _TransactionScreenState extends State<TransactionScreen> {
   }
 
   Future<void> _refreshTransactions() async {
-    final month = DateFormat('MMM').format(_currentDate).toLowerCase();
-    final year = _currentDate.year.toString();
-    AppDataCache().invalidateTransactionCache(month, year);
+    AppDataCache()
+      ..invalidateAllTransactionCaches()
+      ..invalidateAccountsCache();
+
+    // A statement spans two calendar months; reload it by its own range.
+    final card = _statementCard;
+    final endDate = _statementEndDate;
+    if (card != null && endDate != null) {
+      await _showStatementTransactions(
+          card, DateTime(endDate.year, endDate.month));
+      return;
+    }
     await _loadTransactions();
   }
 }
@@ -1863,7 +1942,8 @@ class _CreditCardStatementTransactionsScreenState
                 physics: const AlwaysScrollableScrollPhysics(),
                 children: const [
                   SizedBox(height: 240),
-                  Center(child: Text('No transactions in this statement period')),
+                  Center(
+                      child: Text('No transactions in this statement period')),
                 ],
               ),
             );
@@ -1896,14 +1976,17 @@ class _CreditCardStatementTransactionsScreenState
           child: Icon(Icons.credit_card_outlined),
         ),
         title: Text(
-          transaction.description.isEmpty ? 'Card transaction' : transaction.description,
+          transaction.description.isEmpty
+              ? 'Card transaction'
+              : transaction.description,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text([transaction.date, transaction.category ?? 'Uncategorized'].join(' - ')),
+            Text([transaction.date, transaction.category ?? 'Uncategorized']
+                .join(' - ')),
             if (hasRewards) ...[
               const SizedBox(height: 4),
               Text(

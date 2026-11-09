@@ -23,6 +23,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _selectedNavIndex = 0;
   String? _filterAccount;
+  int _transactionsRefreshToken = 0;
 
   // Data state
   bool _loading = true;
@@ -212,6 +213,8 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           );
           if (result == true) {
+            AppDataCache().invalidateAllTransactionCaches();
+            setState(() => _transactionsRefreshToken++);
             _loadData();
           }
         },
@@ -229,7 +232,10 @@ class _HomeScreenState extends State<HomeScreen> {
       case 1:
         final account = _filterAccount;
         _filterAccount = null;
-        return TransactionScreen(initialAccount: account);
+        return TransactionScreen(
+          initialAccount: account,
+          refreshToken: _transactionsRefreshToken,
+        );
       case 2:
         return const InvestmentScreen();
       case 3:

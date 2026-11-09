@@ -529,6 +529,54 @@ VALUES (
     await service.executeWriteQuery(sql, params);
   }
 
+    static Future<void> createCreditCardCap({
+    required String creditCardId,
+    required String capName,
+    required double capTotalAmount,
+    required double capPercentage,
+    double rewardPerAmount = 100,
+  }) async {
+    final parsedCreditCardId = int.tryParse(creditCardId);
+    if (parsedCreditCardId == null || parsedCreditCardId <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    final trimmedName = capName.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError('capName cannot be empty');
+    }
+
+    const sql = '''
+INSERT INTO CreditCardCapDetails (
+    CREDIT_CARD_ID,
+    CAP_NAME,
+    CAP_TOTAL_AMOUNT,
+    CAP_PERCENTAGE,
+    REWARD_PER_AMOUNT,
+    IS_BASE_REWARD_CAP
+)
+VALUES (
+    :creditCardId,
+    :capName,
+    :capTotalAmount,
+    :capPercentage,
+    :rewardPerAmount,
+    0
+)
+''';
+
+    final config = MySqlConfig.fromDotEnv();
+    final service = MySqlService();
+    await service.connect(config);
+
+    await service.executeWriteQuery(sql, {
+      'creditCardId': parsedCreditCardId,
+      'capName': trimmedName,
+      'capTotalAmount': capTotalAmount,
+      'capPercentage': capPercentage,
+      'rewardPerAmount': rewardPerAmount,
+    });
+  }
+
   static Future<void> createMCCCode({
     required int mccCode,
     required String name,
@@ -637,12 +685,54 @@ ORDER BY MCC_CODE ASC
     await service.executeWriteQuery(sql, {'id': id});
   }
 
+  static const int _creditCardAccountType = 2;
+
+  /// Replaces the CreditCardTransactions row (rewards + MCC) of a transaction
+  /// when its from-account is a credit card; clears it otherwise.
+  static Future<void> _syncCreditCardRewards({
+    required MySqlService service,
+    required int transactionId,
+    required int fromAccountId,
+    required double amount,
+    String? capId,
+    String? mccCodeId,
+  }) async {
+    await service.executeWriteQuery(
+      'DELETE FROM CreditCardTransactions WHERE TRANSACTION_ID = :id',
+      {'id': transactionId},
+    );
+    if (capId == null || capId.trim().isEmpty) return;
+
+    final accountResult = await service.executeReadQuery(
+      'SELECT ACCOUNT_TYPE FROM Accounts WHERE ID = :id',
+      {'id': fromAccountId},
+    );
+    final rows = accountResult['rows'] as List? ?? const [];
+    if (rows.isEmpty ||
+        _toDouble(Map<String, dynamic>.from(rows.first as Map)['ACCOUNT_TYPE'])
+                .round() !=
+            _creditCardAccountType) {
+      return;
+    }
+
+    await DirectExpenseService.createCreditCardTransaction(
+      service: service,
+      transactionId: transactionId,
+      creditCardId: fromAccountId.toString(),
+      capId: capId,
+      amount: amount,
+      mccCodeId: mccCodeId,
+    );
+  }
+
   static Future<void> addTransferTransaction({
     required double amount,
     required String fromAccountId,
     required String toAccountId,
     String? notes,
     DateTime? date,
+    String? capId,
+    String? mccCodeId,
   }) async {
     final sql = '''
 INSERT INTO Transactions (
@@ -694,7 +784,23 @@ VALUES (
       'date': (date ?? DateTime.now()).millisecondsSinceEpoch,
     };
 
-    await service.executeWriteQuery(sql, params);
+    await service.executeWriteQuery('START TRANSACTION');
+    try {
+      await service.executeWriteQuery(sql, params);
+      final transactionId = await DirectExpenseService.readLastInsertId(service);
+      await _syncCreditCardRewards(
+        service: service,
+        transactionId: transactionId,
+        fromAccountId: parsedFromAccountId,
+        amount: amount,
+        capId: capId,
+        mccCodeId: mccCodeId,
+      );
+      await service.executeWriteQuery('COMMIT');
+    } catch (_) {
+      await service.executeWriteQuery('ROLLBACK');
+      rethrow;
+    }
   }
 
   static Future<void> addInvestmentTransaction({
@@ -703,6 +809,8 @@ VALUES (
     required String investmentAccountId,
     String? notes,
     DateTime? date,
+    String? capId,
+    String? mccCodeId,
   }) async {
     final sql = '''
 INSERT INTO Transactions (
@@ -754,9 +862,20 @@ VALUES (
       'date': (date ?? DateTime.now()).millisecondsSinceEpoch,
     };
 
-    await service.executeWriteQuery(sql, params);
-    await service.executeWriteQuery(
-      '''
+    await service.executeWriteQuery('START TRANSACTION');
+    try {
+      await service.executeWriteQuery(sql, params);
+      final transactionId = await DirectExpenseService.readLastInsertId(service);
+      await _syncCreditCardRewards(
+        service: service,
+        transactionId: transactionId,
+        fromAccountId: parsedFromAccountId,
+        amount: amount,
+        capId: capId,
+        mccCodeId: mccCodeId,
+      );
+      await service.executeWriteQuery(
+        '''
 INSERT INTO InvestmentAccountDetails (
     INVESTMENT_ACCOUNT_ID,
     CURRENT_VALUE,
@@ -767,12 +886,17 @@ ON DUPLICATE KEY UPDATE
     CURRENT_VALUE = COALESCE(CURRENT_VALUE, 0) + VALUES(CURRENT_VALUE),
     CREATED_DATE = COALESCE(CREATED_DATE, VALUES(CREATED_DATE))
 ''',
-      {
-        'investmentAccountId': parsedInvestmentAccountId,
-        'amount': amount,
-        'createdDate': (date ?? DateTime.now()).millisecondsSinceEpoch,
-      },
-    );
+        {
+          'investmentAccountId': parsedInvestmentAccountId,
+          'amount': amount,
+          'createdDate': (date ?? DateTime.now()).millisecondsSinceEpoch,
+        },
+      );
+      await service.executeWriteQuery('COMMIT');
+    } catch (_) {
+      await service.executeWriteQuery('ROLLBACK');
+      rethrow;
+    }
   }
 
   static Future<void> withdrawFromInvestment({
@@ -934,6 +1058,8 @@ WHERE ID = :id
     required String toAccountId,
     String? notes,
     DateTime? date,
+    String? capId,
+    String? mccCodeId,
   }) async {
     final sql = '''
 UPDATE Transactions
@@ -982,7 +1108,22 @@ WHERE ID = :id
       'date': (date ?? DateTime.now()).millisecondsSinceEpoch,
     };
 
-    await service.executeWriteQuery(sql, params);
+    await service.executeWriteQuery('START TRANSACTION');
+    try {
+      await service.executeWriteQuery(sql, params);
+      await _syncCreditCardRewards(
+        service: service,
+        transactionId: parsedTransactionId,
+        fromAccountId: parsedFromAccountId,
+        amount: amount,
+        capId: capId,
+        mccCodeId: mccCodeId,
+      );
+      await service.executeWriteQuery('COMMIT');
+    } catch (_) {
+      await service.executeWriteQuery('ROLLBACK');
+      rethrow;
+    }
   }
 
   static Future<void> updateInvestmentTransaction({
@@ -992,6 +1133,8 @@ WHERE ID = :id
     required String investmentAccountId,
     String? notes,
     DateTime? date,
+    String? capId,
+    String? mccCodeId,
   }) async {
     final sql = '''
 UPDATE Transactions
@@ -1040,7 +1183,22 @@ WHERE ID = :id
       'date': (date ?? DateTime.now()).millisecondsSinceEpoch,
     };
 
-    await service.executeWriteQuery(sql, params);
+    await service.executeWriteQuery('START TRANSACTION');
+    try {
+      await service.executeWriteQuery(sql, params);
+      await _syncCreditCardRewards(
+        service: service,
+        transactionId: parsedTransactionId,
+        fromAccountId: parsedFromAccountId,
+        amount: amount,
+        capId: capId,
+        mccCodeId: mccCodeId,
+      );
+      await service.executeWriteQuery('COMMIT');
+    } catch (_) {
+      await service.executeWriteQuery('ROLLBACK');
+      rethrow;
+    }
   }
 
   static Future<void> deleteTransaction(String transactionId) async {
@@ -1085,6 +1243,46 @@ WHERE ID = :id
     );
     await service.executeWriteQuery(
       'DELETE FROM Transactions WHERE ID IN ($inClause)',
+    );
+  }
+
+  static Future<void> updateUnauditedExpense({
+    required String transactionId,
+    required String categoryId,
+    String? subCategoryId,
+    required String description,
+  }) async {
+    final parsedTransactionId = int.tryParse(transactionId);
+    final parsedCategoryId = int.tryParse(categoryId);
+    final parsedSubCategoryId = subCategoryId == null || subCategoryId.isEmpty
+        ? null
+        : int.tryParse(subCategoryId);
+    if (parsedTransactionId == null || parsedCategoryId == null) {
+      throw ArgumentError('Invalid transaction or category id');
+    }
+    if (subCategoryId != null &&
+        subCategoryId.isNotEmpty &&
+        parsedSubCategoryId == null) {
+      throw ArgumentError('Invalid subCategoryId: $subCategoryId');
+    }
+
+    final config = MySqlConfig.fromDotEnv();
+    final service = MySqlService();
+    await service.connect(config);
+    await service.executeWriteQuery(
+      '''
+UPDATE Transactions
+SET CATEGORY_ID = :categoryId,
+    SUB_CATEGORY_ID = :subCategoryId,
+    NOTES = :description
+WHERE ID = :transactionId AND TRANSCATION_TYPE = 1
+''',
+      {
+        'categoryId': parsedCategoryId,
+        'subCategoryId': parsedSubCategoryId,
+        'description': description.trim(),
+        'transactionId': parsedTransactionId,
+      },
     );
   }
 
@@ -1563,6 +1761,7 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
 
   static Future<List<TransactionModel>> getAllTransactionsAcrossAllTime({
     String? accountId,
+    bool unauditedExpensesOnly = false,
   }) async {
     int? parsedAccountId;
     if (accountId != null && accountId.trim().isNotEmpty) {
@@ -1575,7 +1774,8 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
     final accountFilter = parsedAccountId == null
         ? ''
         : ' AND (t.FROM_ACCOUNT_ID = $parsedAccountId OR t.TO_ACCOUNT_ID = $parsedAccountId)';
-
+    const unauditedExpenseFilter = ' AND t.TRANSCATION_TYPE = 1 '
+        'AND t.CATEGORY_ID IS NULL AND t.SUB_CATEGORY_ID IS NULL';
     final sql = "SELECT "
         "t.ID AS id, "
         "t.DATE AS date, "
@@ -1611,6 +1811,7 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
         "LEFT JOIN Accounts ta ON ta.ID = t.TO_ACCOUNT_ID "
         "WHERE 1 = 1"
         "$accountFilter "
+        "${unauditedExpensesOnly ? unauditedExpenseFilter : ''} "
         "ORDER BY t.DATE DESC, t.ID DESC";
 
     debugPrint('getAllTransactionsAcrossAllTime SQL:\n$sql', wrapWidth: 1024);
@@ -1659,7 +1860,7 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
           'splitwiseTransactionId':
               splitwiseMap['splitwise_transaction_id']?.toString(),
           'splitedAmount': _toDouble(splitwiseMap['splited_amount']),
-          'isSettled': (splitwiseMap['is_settled'] as num?)?.toInt() == 1,
+          'isSettled': _toDouble(splitwiseMap['is_settled']) == 1,
           'friendId': splitwiseFriendId,
           'friendName': friendName,
           'dbFriendId': splitwiseMap['db_friend_id']?.toString(),
@@ -1688,8 +1889,16 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
       final toAccountId = rowMap['to_account_id']?.toString() ?? '';
       final rewards = _toDouble(rowMap['rewards']);
       final mccCodeId = rowMap['mccCodeId']?.toString();
+      var dateText = rowMap['date']?.toString() ?? '';
+      var timeText = '';
+      final epochMs = int.tryParse(dateText);
+      if (unauditedExpensesOnly && epochMs != null) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+        String two(int v) => v.toString().padLeft(2, '0');
+        dateText = '${dt.year}-${two(dt.month)}-${two(dt.day)}';
+        timeText = '${two(dt.hour)}:${two(dt.minute)}';
+      }
       String rewardsName = '';
-
       final accountIdValue = transactionType == 'transfer'
           ? fromAccountId
           : fromAccountId.isNotEmpty
@@ -1731,8 +1940,8 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
 
       transactions.add(TransactionModel(
         id: transactionId,
-        date: rowMap['date']?.toString() ?? '',
-        time: '',
+        date: dateText,
+        time: timeText,
         description: description,
         amount: amount,
         charges: 0,
@@ -1761,6 +1970,34 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
     }
 
     return transactions;
+  }
+
+  /// Bank account balance as of the end of the given month: the current
+  /// balance minus the net effect of every transaction dated after that month.
+  static Future<Map<String, double>> getBankBalancesAtMonthEnd(
+    String month,
+    String year,
+  ) async {
+    final monthEnd = _getMonthRangeTimestamps(month, year).toTimestamp;
+    final sql = "SELECT a.ID AS account_id, "
+        "a.CURRENT_BALANCE - COALESCE(SUM(CASE WHEN t.TO_ACCOUNT_ID = a.ID "
+        "THEN t.AMOUNT ELSE 0 END), 0) "
+        "+ COALESCE(SUM(CASE WHEN t.FROM_ACCOUNT_ID = a.ID "
+        "THEN t.AMOUNT ELSE 0 END), 0) AS balance "
+        "FROM Accounts a "
+        "LEFT JOIN Transactions t ON t.DATE > $monthEnd "
+        "AND (t.FROM_ACCOUNT_ID = a.ID OR t.TO_ACCOUNT_ID = a.ID) "
+        "WHERE a.ACCOUNT_TYPE = 1 "
+        "GROUP BY a.ID, a.CURRENT_BALANCE";
+    final config = MySqlConfig.fromDotEnv();
+    final service = MySqlService();
+    await service.connect(config);
+    final results = await service.executeReadQuery(sql);
+    return {
+      for (final row in (results['rows'] as List? ?? const []))
+        Map<String, dynamic>.from(row as Map)['account_id'].toString():
+            _toDouble(Map<String, dynamic>.from(row)['balance']),
+    };
   }
 
   static Future<List<TransactionModel>> getAllTransactions(
@@ -1910,7 +2147,9 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
       double rewardsBase = 0;
       double rewardsExtra = rewards;
 
-      if (type == 'expense' &&
+      final hasCreditCardRewards = rowMap['credit_card_cap_id'] != null;
+      if ((type == 'expense' ||
+              ((isTransfer || isInvestment) && hasCreditCardRewards)) &&
           accountIdValue != null &&
           accountIdValue.isNotEmpty) {
         final parsedAccountId = int.tryParse(accountIdValue);
@@ -1953,6 +2192,8 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
         'rewardsName': rewardsName,
         'creditCardCapId': rowMap['credit_card_cap_id']?.toString(),
         'mccCodeId': rowMap['mccCodeId']?.toString(),
+        'fromAccountId': rowMap['from_account_id']?.toString(),
+        'toAccountId': rowMap['to_account_id']?.toString(),
         'type': type,
         'category': isTransfer
             ? 'Transfer'
@@ -2512,6 +2753,14 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
           FROM CreditCardDetails
           WHERE BILL_GENERATION_DATE IS NOT NULL
         ),
+        cap_transaction_rewards AS (
+          SELECT
+            CAP_ID,
+            TRANSACTION_ID,
+            MAX(REWARDS) AS REWARDS
+          FROM CreditCardTransactions
+          GROUP BY CAP_ID, TRANSACTION_ID
+        ),
         card_spending AS (
           SELECT
             bc.CREDIT_CARD_ID,
@@ -2519,8 +2768,8 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
           FROM billing_cycles bc
           LEFT JOIN Transactions t
             ON t.FROM_ACCOUNT_ID = bc.CREDIT_CARD_ID
-            AND t.DATE >= UNIX_TIMESTAMP(bc.cycle_start) * 1000
-            AND t.DATE < UNIX_TIMESTAMP(bc.cycle_end) * 1000
+            AND DATE(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000), INTERVAL 330 MINUTE)) >= bc.cycle_start
+            AND DATE(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000), INTERVAL 330 MINUTE)) < bc.cycle_end
           GROUP BY bc.CREDIT_CARD_ID
         )
             SELECT 
@@ -2531,14 +2780,14 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
                 cccd.CAP_PERCENTAGE as cap_percentage,
                     cccd.IS_BASE_REWARD_CAP as is_base_reward_cap,
           COALESCE(SUM(CASE
-            WHEN t.DATE >= UNIX_TIMESTAMP(bc.cycle_start) * 1000
-              AND t.DATE < UNIX_TIMESTAMP(bc.cycle_end) * 1000
+            WHEN DATE(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000), INTERVAL 330 MINUTE)) >= bc.cycle_start
+              AND DATE(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000), INTERVAL 330 MINUTE)) < bc.cycle_end
             THEN cct.REWARDS
             ELSE 0
           END), 0) as cap_current_amount,
           COALESCE(SUM(CASE
-            WHEN t.DATE >= UNIX_TIMESTAMP(bc.cycle_start) * 1000
-              AND t.DATE < UNIX_TIMESTAMP(bc.cycle_end) * 1000
+            WHEN DATE(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000), INTERVAL 330 MINUTE)) >= bc.cycle_start
+              AND DATE(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000), INTERVAL 330 MINUTE)) < bc.cycle_end
             THEN t.AMOUNT
             ELSE 0
           END), 0) as cap_current_spend,
@@ -2550,7 +2799,7 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
           ON bc.CREDIT_CARD_ID = cccd.CREDIT_CARD_ID
         INNER JOIN card_spending cs
           ON cs.CREDIT_CARD_ID = cccd.CREDIT_CARD_ID
-            LEFT JOIN CreditCardTransactions cct ON cct.CAP_ID = cccd.ID
+            LEFT JOIN cap_transaction_rewards cct ON cct.CAP_ID = cccd.ID
         LEFT JOIN Transactions t ON t.ID = cct.TRANSACTION_ID
             WHERE 1=1
         ''';
@@ -2596,7 +2845,6 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
         final rewardPerAmount = _toDouble(rowMap['reward_per_amount']);
         final totalRewards = _toDouble(rowMap['total_rewards']);
 
-        // Calculate remaining amount
         final remainingAmount = capTotalAmount - capCurrentAmount;
 
         creditCardCaps.add(

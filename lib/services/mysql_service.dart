@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max;
@@ -55,8 +56,15 @@ class MySqlService {
 
   MySqlService._internal();
 
+  static const _pingTimeout = Duration(seconds: 3);
+  static const _connectTimeout = Duration(seconds: 12);
+  static const _queryTimeout = Duration(seconds: 30);
+  static const _idleBeforePing = Duration(seconds: 15);
+
   MySQLConnection? _conn;
   MySqlConfig? _lastConfig;
+  Future<void>? _connecting;
+  DateTime _lastActivity = DateTime.fromMillisecondsSinceEpoch(0);
 
   Future<void> _reconnectIfNeeded() async {
     final config = _lastConfig;
@@ -107,20 +115,30 @@ class MySqlService {
     return map;
   }
 
-  Future<void> connect(MySqlConfig config) async {
+  Future<void> connect(MySqlConfig config) {
     final missing = config.missingKeys();
     if (missing.isNotEmpty) {
       throw ArgumentError('Missing MySQL config keys: ${missing.join(', ')}');
     }
 
     _lastConfig = config;
+    // Parallel callers share one attempt instead of opening duplicate sockets.
+    return _connecting ??=
+        _openIfNeeded(config).whenComplete(() => _connecting = null);
+  }
 
-    if (_conn != null) {
+  Future<void> _openIfNeeded(MySqlConfig config) async {
+    final existing = _conn;
+    if (existing != null) {
+      // A recently used socket is healthy; pinging a busy one would wrongly time out.
+      if (DateTime.now().difference(_lastActivity) < _idleBeforePing) return;
       try {
-        await _conn!.execute('SELECT 1');
+        await existing.execute('SELECT 1').timeout(_pingTimeout);
+        _lastActivity = DateTime.now();
         return;
       } catch (_) {
-        await disconnect();
+        // The OS may have killed the socket while backgrounded.
+        _dropConnection(existing);
       }
     }
 
@@ -133,15 +151,50 @@ class MySqlService {
       secure: config.secure,
     );
 
+    await connection.connect(timeoutMs: 10000).timeout(_connectTimeout);
     _conn = connection;
-    await connection.connect().timeout(const Duration(seconds: 30));
+    _lastActivity = DateTime.now();
   }
 
-  Future<void> disconnect() async {
+  /// Drop the socket so the next query reconnects instead of waiting on a stale one.
+  void invalidateConnection() {
     final conn = _conn;
-    _conn = null;
-    if (conn != null) {
-      await conn.close();
+    if (conn != null) _dropConnection(conn);
+  }
+
+  /// Like [invalidateConnection], but leaves a socket that was just used alone.
+  void invalidateIfIdle(Duration idle) {
+    if (DateTime.now().difference(_lastActivity) >= idle) {
+      invalidateConnection();
+    }
+  }
+
+  Future<void> disconnect() async => invalidateConnection();
+
+  /// Forget [conn] now and close it in the background; a dead socket can hang close().
+  void _dropConnection(MySQLConnection conn) {
+    if (identical(_conn, conn)) _conn = null;
+    unawaited(
+      conn.close().timeout(const Duration(seconds: 2)).catchError((_) {}),
+    );
+  }
+
+  Future<IResultSet> _execute(
+    MySQLConnection conn,
+    String query,
+    Map<String, dynamic>? params, {
+    required bool retryable,
+  }) async {
+    try {
+      final result = await conn.execute(query, params).timeout(_queryTimeout);
+      _lastActivity = DateTime.now();
+      return result;
+    } on TimeoutException {
+      _dropConnection(conn);
+      if (retryable) {
+        throw MySQLClientException('connection closed: query timed out');
+      }
+      rethrow;
     }
   }
 
@@ -188,7 +241,7 @@ class MySqlService {
             'MySQL connection is not initialized. Call connect() first.');
       }
 
-      final result = await conn.execute(query, params);
+      final result = await _execute(conn, query, params, retryable: true);
 
       final rows = result.rows.map((row) {
         final map = <String, dynamic>{};
@@ -206,7 +259,7 @@ class MySqlService {
         if (conn == null) {
           throw StateError('MySQL reconnect failed.');
         }
-        final result = await conn.execute(query, params);
+        final result = await _execute(conn, query, params, retryable: false);
         final rows = result.rows.map((row) {
           final map = <String, dynamic>{};
           for (final col in result.cols) {
@@ -231,7 +284,8 @@ class MySqlService {
             'MySQL connection is not initialized. Call connect() first.');
       }
 
-      await conn.execute(query, params);
+      // A timed-out write is not retried: it may already have been applied.
+      await _execute(conn, query, params, retryable: false);
     } on MySQLClientException catch (error) {
       if (error.message.contains('connection closed') && _lastConfig != null) {
         await _reconnectIfNeeded();
@@ -239,7 +293,7 @@ class MySqlService {
         if (conn == null) {
           throw StateError('MySQL reconnect failed.');
         }
-        await conn.execute(query, params);
+        await _execute(conn, query, params, retryable: false);
         return;
       }
       rethrow;
