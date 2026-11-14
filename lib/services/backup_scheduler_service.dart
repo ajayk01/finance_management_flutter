@@ -65,8 +65,6 @@ class BackupScheduleSnapshot {
   final String? lastError;
   final String? lastBackupPath;
   final DateTime? lastRunAt;
-
-  DateTime? get nextRunAt => nextRunAts.isEmpty ? null : nextRunAts.first;
 }
 
 class BackupSchedulerService {

@@ -117,6 +117,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
   DateTime? _statementStartDate;
   DateTime? _statementEndDate;
   double? _statementTotalUsed;
+  // Credit card view: billing statement range (true) or calendar month.
+  bool _statementWise = true;
 
   @override
   void initState() {
@@ -292,7 +294,9 @@ class _TransactionScreenState extends State<TransactionScreen> {
       final selectedCard = cards
           .where((account) => account.name == _selectedAccount)
           .firstOrNull;
-      if (selectedCard != null && _statementCard?.id != selectedCard.id) {
+      if (_statementWise &&
+          selectedCard != null &&
+          _statementCard?.id != selectedCard.id) {
         if (mounted) {
           setState(() {
             _bankAccounts = banks;
@@ -612,10 +616,14 @@ class _TransactionScreenState extends State<TransactionScreen> {
         _statementCard = card;
         _statementStartDate = statementStartDate;
         _statementEndDate = statementEndDate;
-        _statementTotalUsed = transactions.fold<double>(
-          0,
-          (total, transaction) => total + transaction.amount.abs(),
-        );
+        // Only charges leaving the card count as spend; bill payments and
+        // refunds credited to the card (toAccountId == card) are excluded.
+        _statementTotalUsed = transactions
+            .where((transaction) => transaction.fromAccountId == card.id)
+            .fold<double>(
+              0,
+              (total, transaction) => total + transaction.amount,
+            );
         _loading = false;
       });
     } catch (error) {
@@ -637,29 +645,124 @@ class _TransactionScreenState extends State<TransactionScreen> {
         statementInfo.createdDate.month,
       );
       final currentMonth = DateTime(DateTime.now().year, DateTime.now().month);
-      final selectedMonth = await showDatePicker(
-        context: context,
-        initialDate: _currentDate.isBefore(createdMonth)
+      final selectedMonth = await _pickMonthYear(
+        initial: _currentDate.isBefore(createdMonth)
             ? createdMonth
             : _currentDate.isAfter(currentMonth)
                 ? currentMonth
                 : _currentDate,
-        firstDate: createdMonth,
-        lastDate: currentMonth,
-        initialDatePickerMode: DatePickerMode.year,
-        helpText: 'Select statement month',
+        first: createdMonth,
+        last: currentMonth,
+        title: 'Select statement month',
       );
       if (selectedMonth == null || !mounted) return;
-      await _showStatementTransactions(
-        card,
-        DateTime(selectedMonth.year, selectedMonth.month),
-      );
+      await _showStatementTransactions(card, selectedMonth);
     } catch (error) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Unable to select statement: $error')),
       );
     }
+  }
+
+  Future<DateTime?> _pickMonthYear({
+    required DateTime initial,
+    required DateTime first,
+    required DateTime last,
+    required String title,
+  }) {
+    var year = initial.year;
+    var selected = DateTime(initial.year, initial.month);
+    final firstMonth = DateTime(first.year, first.month);
+    final lastMonth = DateTime(last.year, last.month);
+    return showDialog<DateTime>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          bool enabled(int month) {
+            final value = DateTime(year, month);
+            return !value.isBefore(firstMonth) && !value.isAfter(lastMonth);
+          }
+
+          return AlertDialog(
+            title: Text(title, style: const TextStyle(fontSize: 16)),
+            content: SizedBox(
+              width: 300,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.chevron_left),
+                        onPressed: year > firstMonth.year
+                            ? () => setDialogState(() => year--)
+                            : null,
+                      ),
+                      Text('$year',
+                          style: const TextStyle(
+                              fontSize: 16, fontWeight: FontWeight.w700)),
+                      IconButton(
+                        icon: const Icon(Icons.chevron_right),
+                        onPressed: year < lastMonth.year
+                            ? () => setDialogState(() => year++)
+                            : null,
+                      ),
+                    ],
+                  ),
+                  GridView.count(
+                    crossAxisCount: 3,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    childAspectRatio: 2,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    children: List.generate(12, (index) {
+                      final month = index + 1;
+                      final isSelected =
+                          selected.year == year && selected.month == month;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(20),
+                        onTap: enabled(month)
+                            ? () => Navigator.pop(ctx, DateTime(year, month))
+                            : null,
+                        child: Container(
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? const Color(0xFF1E293B)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            DateFormat('MMM').format(DateTime(year, month)),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: isSelected
+                                  ? Colors.white
+                                  : enabled(month)
+                                      ? const Color(0xFF1E293B)
+                                      : Colors.grey.shade400,
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _selectAccount(String accountName) async {
@@ -674,12 +777,38 @@ class _TransactionScreenState extends State<TransactionScreen> {
       _statementTotalUsed = null;
     });
 
-    if (selectedCard != null) {
+    if (selectedCard != null && _statementWise) {
       await _showStatementTransactions(selectedCard, _currentDate,
           openCurrentCycle: true);
       return;
     }
     await _loadTransactions();
+  }
+
+  Future<void> _setStatementWise(
+      CreditCardAccount card, bool statementWise) async {
+    if (_statementWise == statementWise) return;
+    final endDate = _statementEndDate;
+    setState(() {
+      _statementWise = statementWise;
+      _selectedFilter = 'All';
+      if (!statementWise) {
+        // Land on the month the statement was closing in.
+        if (endDate != null) {
+          _currentDate = DateTime(endDate.year, endDate.month);
+        }
+        _statementCard = null;
+        _statementStartDate = null;
+        _statementEndDate = null;
+        _statementTotalUsed = null;
+      }
+    });
+    if (statementWise) {
+      await _showStatementTransactions(card, _currentDate,
+          openCurrentCycle: true);
+    } else {
+      await _loadTransactions();
+    }
   }
 
   String get _formattedMonth {
@@ -1072,15 +1201,29 @@ class _TransactionScreenState extends State<TransactionScreen> {
   Widget _buildCreditCardOverview(CreditCardAccount card) {
     final statementMode = _statementCard?.id == card.id;
     final totalLimit = card.totalLimit;
+    final statementSpend = _statementTotalUsed ?? 0;
+    final statementEnd = _statementEndDate;
+    final today = DateTime.now();
+    // An upcoming statement has no billed history yet, so both tiles match.
+    final statementIsUpcoming = statementMode &&
+        statementEnd != null &&
+        statementEnd.isAfter(DateTime(today.year, today.month, today.day));
     final totalUsed =
-        statementMode ? _statementTotalUsed ?? 0 : card.usedAmount.abs();
+        statementIsUpcoming ? statementSpend : card.usedAmount.abs();
     final availableCredit =
-        (totalLimit - totalUsed).clamp(0, double.infinity).toDouble();
+        (totalLimit - (statementMode ? statementSpend : totalUsed))
+            .clamp(0, double.infinity)
+            .toDouble();
     final statementCaps =
         _creditCardCaps.where((cap) => cap.creditCardId == card.id).toList();
-    final cycleTotalRewards = statementCaps.fold<double>(
+    // Rewards earned by this card's own transactions in the period on screen:
+    // the billing statement, or the calendar month in month-wise mode.
+    final cycleTotalRewards = _transactions
+        .where((transaction) => transaction.fromAccountId == card.id)
+        .fold<double>(0, (total, transaction) => total + transaction.rewards);
+    final allTimeRewards = statementCaps.fold<double>(
       0,
-      (total, cap) => total + cap.capCurrentAmount,
+      (total, cap) => total + cap.totalRewards,
     );
     final currentMonthBaseRewards =
         statementCaps.where((cap) => cap.isBaseRewardCap).fold<double>(
@@ -1131,27 +1274,45 @@ class _TransactionScreenState extends State<TransactionScreen> {
                   ],
                 ),
               ),
-              PopupMenuButton<String>(
-                tooltip: 'Credit card options',
-                onSelected: (value) {
-                  if (value == 'statement') {
-                    _selectStatementMonth(card);
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: 'statement',
-                    child: Row(
-                      children: [
-                        Icon(Icons.receipt_long_outlined, size: 18),
-                        SizedBox(width: 8),
-                        Text('Select Statement Month'),
-                      ],
+              if (_statementWise)
+                PopupMenuButton<String>(
+                  tooltip: 'Credit card options',
+                  onSelected: (value) {
+                    if (value == 'statement') {
+                      _selectStatementMonth(card);
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'statement',
+                      child: Row(
+                        children: [
+                          Icon(Icons.receipt_long_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('Select Statement Month'),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
             ],
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<bool>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+              ),
+              segments: const [
+                ButtonSegment(value: true, label: Text('Statement wise')),
+                ButtonSegment(value: false, label: Text('Month wise')),
+              ],
+              selected: {_statementWise},
+              onSelectionChanged: (value) =>
+                  _setStatementWise(card, value.first),
+            ),
           ),
           const SizedBox(height: 18),
           LayoutBuilder(
@@ -1163,13 +1324,26 @@ class _TransactionScreenState extends State<TransactionScreen> {
                 children: [
                   _buildCreditCardMetric('Total limit', totalLimit,
                       const Color(0xFF1E293B), itemWidth),
+                  if (statementMode)
+                    _buildCreditCardMetric('Statement spend', statementSpend,
+                        const Color(0xFFEF4444), itemWidth),
                   _buildCreditCardMetric(
                       statementMode ? 'Statement available' : 'Available',
                       availableCredit,
                       const Color(0xFF16A34A),
                       itemWidth),
-                  _buildCreditCardMetric('Statement total rewards',
-                      cycleTotalRewards, const Color(0xFF2563EB), itemWidth,
+                  _buildCreditCardMetric('Total used', totalUsed,
+                      const Color(0xFF0F766E), itemWidth),
+                  _buildCreditCardMetric('Total rewards', allTimeRewards,
+                      const Color(0xFF7C3AED), itemWidth,
+                      isCurrency: false),
+                  _buildCreditCardMetric(
+                      statementMode
+                          ? 'Statement total rewards'
+                          : 'Monthly total rewards',
+                      cycleTotalRewards,
+                      const Color(0xFF2563EB),
+                      itemWidth,
                       isCurrency: false),
                   _buildCreditCardMetric(
                       'Statement base rewards',
@@ -1183,11 +1357,6 @@ class _TransactionScreenState extends State<TransactionScreen> {
                       const Color(0xFFF59E0B),
                       itemWidth,
                       isCurrency: false),
-                  _buildCreditCardMetric(
-                      statementMode ? 'Statement spend' : 'Total used',
-                      totalUsed,
-                      const Color(0xFF0F766E),
-                      itemWidth),
                 ],
               );
             },

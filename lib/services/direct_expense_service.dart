@@ -13,10 +13,8 @@ class DirectExpenseService {
     required double capPercentage,
     required double rewardPerAmount,
   }) {
-    final safeRewardUnit = rewardPerAmount <= 0 ? 100.0 : rewardPerAmount;
-    final safePercentage = capPercentage <= 0 ? 0.0 : capPercentage;
-    final wholeUnits = (amount / safeRewardUnit).floor();
-    return (wholeUnits * safePercentage).floor();
+    final flatPercentage = capPercentage <= 0 ? 0.0 : capPercentage;
+    return (amount * flatPercentage / 100).floor();
   }
 
   static Future<Map<String, dynamic>> addExpense({

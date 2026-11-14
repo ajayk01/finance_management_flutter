@@ -3,6 +3,7 @@ import 'package:intl/intl.dart' hide TextDirection;
 import 'dart:math';
 import '../services/direct_sql_service.dart';
 import '../models/models.dart' show Category;
+import '../screens/category_transactions_screen.dart';
 import '../utils/currency_formatter.dart';
 
 class ExpensePieChart extends StatefulWidget {
@@ -23,33 +24,51 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
   int _loadRequestId = 0;
   final ScrollController _headerControlsController = ScrollController();
   int? _touchedIndex;
-  bool _showTable = false;
-  String? _selectedTableCategory;
   double _budget = 0;
-  List<MonthlyPieChartCategory> _expenseData = [];
-  List<MonthlyPieChartCategory> _incomeData = [];
-  List<MonthlyPieChartCategory> _investmentData = [];
   List<_ExpenseCategory> _categories = [];
   List<_ExpenseCategory> _incomeCategories = [];
   List<_ExpenseCategory> _investmentCategories = [];
 
   static const _monthNames = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
   ];
 
   static const _expenseColors = [
-    Color(0xFFE53935), Color(0xFFEF5350), Color(0xFFF44336),
-    Color(0xFFE57373), Color(0xFFEF9A9A), Color(0xFFFFCDD2),
-    Color(0xFFC62828), Color(0xFFFF8A80),
+    Color(0xFFE53935),
+    Color(0xFFEF5350),
+    Color(0xFFF44336),
+    Color(0xFFE57373),
+    Color(0xFFEF9A9A),
+    Color(0xFFFFCDD2),
+    Color(0xFFC62828),
+    Color(0xFFFF8A80),
   ];
   static const _incomeColors = [
-    Color(0xFF22C55E), Color(0xFF4ADE80), Color(0xFF86EFAC),
-    Color(0xFF16A34A), Color(0xFF15803D), Color(0xFFA7F3D0),
+    Color(0xFF22C55E),
+    Color(0xFF4ADE80),
+    Color(0xFF86EFAC),
+    Color(0xFF16A34A),
+    Color(0xFF15803D),
+    Color(0xFFA7F3D0),
   ];
   static const _investColors = [
-    Color(0xFF0891B2), Color(0xFF06B6D4), Color(0xFF67E8F9),
-    Color(0xFF0E7490), Color(0xFF155E75), Color(0xFFA5F3FC),
+    Color(0xFF0891B2),
+    Color(0xFF06B6D4),
+    Color(0xFF67E8F9),
+    Color(0xFF0E7490),
+    Color(0xFF155E75),
+    Color(0xFFA5F3FC),
   ];
 
   @override
@@ -68,33 +87,28 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
     setState(() => _loading = true);
     try {
       final month = DateFormat('MMM')
-        .format(DateTime(selectedYear, selectedMonth))
-        .toLowerCase();
+          .format(DateTime(selectedYear, selectedMonth))
+          .toLowerCase();
       final chartData = await DirectSqlService.getMonthlyPieChartData(
-      month,
-      selectedYear.toString(),
+        month,
+        selectedYear.toString(),
       );
       final expenseCategories =
           _fromAggregates(chartData.expenses, _expenseColors);
-      final incomeCategories =
-          _fromAggregates(chartData.income, _incomeColors);
+      final incomeCategories = _fromAggregates(chartData.income, _incomeColors);
       final investmentCategories =
           _fromAggregates(chartData.investments, _investColors);
       final budget = (widget.categories ?? const <Category>[])
-        .where((category) => category.type == 'expense')
-        .fold<double>(0, (sum, category) => sum + category.budget);
+          .where((category) => category.type == 'expense')
+          .fold<double>(0, (sum, category) => sum + category.budget);
       if (!mounted || requestId != _loadRequestId) {
         return;
       }
       setState(() {
-        _expenseData = chartData.expenses;
-        _incomeData = chartData.income;
-        _investmentData = chartData.investments;
         _categories = expenseCategories;
         _incomeCategories = incomeCategories;
         _investmentCategories = investmentCategories;
         _budget = budget;
-        _selectedTableCategory = null;
         _loading = false;
       });
     } catch (_) {
@@ -122,8 +136,7 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
         .toList();
   }
 
-  double get _total =>
-      _categories.fold(0, (sum, c) => sum + c.amount);
+  double get _total => _categories.fold(0, (sum, c) => sum + c.amount);
 
   double get _incomeTotal =>
       _incomeCategories.fold(0, (sum, c) => sum + c.amount);
@@ -177,16 +190,9 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
                   ),
                   const SizedBox(width: 10),
                   _dropdownButton(
-                    label: _showTable ? 'Chart' : 'Table',
-                    icon: _showTable
-                        ? Icons.pie_chart_outline
-                        : Icons.table_chart_outlined,
-                    onTap: _loading
-                        ? () {}
-                        : () => setState(() {
-                              _showTable = !_showTable;
-                              _selectedTableCategory = null;
-                            }),
+                    label: 'Table',
+                    icon: Icons.table_chart_outlined,
+                    onTap: _loading ? () {} : _openTransactions,
                   ),
                 ],
               ),
@@ -197,26 +203,21 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
             height: 300,
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
-                : _showTable
-                    ? _buildTableView()
-                    : PageView(
-              controller: PageController(initialPage: _currentPage),
-              onPageChanged: (index) => setState(() {
-                _currentPage = index;
-                _touchedIndex = null;
-              }),
-              children: [
-                _buildDonutPage(_categories, _total, showBudget: true),
-                _buildDonutPage(_incomeCategories, _incomeTotal),
-                _buildDonutPage(_investmentCategories, _investmentTotal),
-              ],
-            ),
+                : PageView(
+                    controller: PageController(initialPage: _currentPage),
+                    onPageChanged: (index) => setState(() {
+                      _currentPage = index;
+                      _touchedIndex = null;
+                    }),
+                    children: [
+                      _buildDonutPage(_categories, _total, showBudget: true),
+                      _buildDonutPage(_incomeCategories, _incomeTotal),
+                      _buildDonutPage(_investmentCategories, _investmentTotal),
+                    ],
+                  ),
           ),
           const SizedBox(height: 16),
-          if (_loading || _showTable)
-            const SizedBox.shrink()
-          else
-            _buildCategoryLegend(),
+          if (_loading) const SizedBox.shrink() else _buildCategoryLegend(),
           const SizedBox(height: 12),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -242,7 +243,8 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
     );
   }
 
-  Widget _buildDonutPage(List<_ExpenseCategory> cats, double total, {bool showBudget = false}) {
+  Widget _buildDonutPage(List<_ExpenseCategory> cats, double total,
+      {bool showBudget = false}) {
     return GestureDetector(
       onTapDown: (details) {
         _handleTouch(details.localPosition, cats, total);
@@ -287,128 +289,38 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
 
   List<_ExpenseCategory> get _currentCategories {
     switch (_currentPage) {
-      case 1: return _incomeCategories;
-      case 2: return _investmentCategories;
-      default: return _categories;
+      case 1:
+        return _incomeCategories;
+      case 2:
+        return _investmentCategories;
+      default:
+        return _categories;
     }
   }
 
   double get _currentTotal {
     switch (_currentPage) {
-      case 1: return _incomeTotal;
-      case 2: return _investmentTotal;
-      default: return _total;
-    }
-  }
-
-  List<MonthlyPieChartCategory> get _currentTableData {
-    switch (_currentPage) {
       case 1:
-        return _incomeData;
+        return _incomeTotal;
       case 2:
-        return _investmentData;
+        return _investmentTotal;
       default:
-        return _expenseData;
+        return _total;
     }
   }
 
-  Widget _buildTableView() {
-    final isShowingSubcategories = _selectedTableCategory != null;
-    final selectedCategory = isShowingSubcategories
-        ? _currentTableData.firstWhere(
-            (category) => category.name == _selectedTableCategory,
-          )
-        : null;
-    final rows = isShowingSubcategories
-        ? selectedCategory!.subcategories.entries.toList()
-        : _currentTableData
-            .map((category) => MapEntry(category.name, category.amount))
-            .toList();
-    rows.sort((first, second) => second.value.compareTo(first.value));
-    final isInvestmentTable = _currentPage == 2;
-    final firstColumnTitle = isInvestmentTable && !isShowingSubcategories
-        ? 'Investment account'
-        : isShowingSubcategories
-            ? 'Subcategory'
-            : 'Category';
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (isShowingSubcategories)
-          TextButton.icon(
-            onPressed: () => setState(() => _selectedTableCategory = null),
-            icon: const Icon(Icons.arrow_back, size: 18),
-            label: Text(_selectedTableCategory!),
-          )
-        else
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text(
-              'Category totals',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            ),
-          ),
-        Expanded(
-          child: rows.isEmpty
-              ? const Center(child: Text('No transactions for this period.'))
-              : SingleChildScrollView(
-                  child: Table(
-                    columnWidths: const {
-                      0: FlexColumnWidth(),
-                      1: IntrinsicColumnWidth(),
-                    },
-                    border: const TableBorder(
-                      horizontalInside: BorderSide(color: Color(0xFFE5E7EB)),
-                    ),
-                    children: [
-                      TableRow(
-                        decoration: const BoxDecoration(color: Color(0xFFF5F5F8)),
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Text(firstColumnTitle, style: const TextStyle(fontWeight: FontWeight.w600)),
-                          ),
-                          const Padding(
-                            padding: EdgeInsets.all(12),
-                            child: Text('Total', textAlign: TextAlign.right, style: TextStyle(fontWeight: FontWeight.w600)),
-                          ),
-                        ],
-                      ),
-                      ...rows.map((entry) => TableRow(
-                            children: [
-                              InkWell(
-                                onTap: isShowingSubcategories || isInvestmentTable
-                                    ? null
-                                    : () => setState(() {
-                                          _selectedTableCategory = entry.key;
-                                        }),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Row(
-                                    children: [
-                                      Expanded(child: Text(entry.key)),
-                                      if (!isShowingSubcategories)
-                                        const Icon(Icons.chevron_right, size: 18),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text(
-                                  formatINR(entry.value),
-                                  textAlign: TextAlign.right,
-                                  style: const TextStyle(fontWeight: FontWeight.w600),
-                                ),
-                              ),
-                            ],
-                          )),
-                    ],
-                  ),
-                ),
+  void _openTransactions({String? category, String? subCategory}) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CategoryTransactionsScreen(
+          year: _selectedYear,
+          month: _selectedMonth,
+          type: const ['expense', 'income', 'investment'][_currentPage],
+          category: category,
+          subCategory: subCategory,
         ),
-      ],
+      ),
     );
   }
 
@@ -425,11 +337,14 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
         final percent = total > 0 ? (cat.amount / total * 100).round() : 0;
         final isSelected = i == _touchedIndex;
         return GestureDetector(
-          onTap: () => setState(() => _touchedIndex = _touchedIndex == i ? null : i),
+          onTap: () =>
+              setState(() => _touchedIndex = _touchedIndex == i ? null : i),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(
-              color: isSelected ? cat.color.withValues(alpha: 0.12) : Colors.transparent,
+              color: isSelected
+                  ? cat.color.withValues(alpha: 0.12)
+                  : Colors.transparent,
               borderRadius: BorderRadius.circular(8),
             ),
             child: Row(
@@ -544,7 +459,8 @@ class _DonutWithLabelsPainter extends CustomPainter {
   final double budget;
   final int? touchedIndex;
 
-  _DonutWithLabelsPainter(this.categories, this.total, {this.budget = 0, this.touchedIndex});
+  _DonutWithLabelsPainter(this.categories, this.total,
+      {this.budget = 0, this.touchedIndex});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -655,11 +571,17 @@ class _DonutWithLabelsPainter extends CustomPainter {
       final pillWidth = pillText.width + 20;
       const pillHeight = 28.0;
       final pillRect = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(center.dx, center.dy - 48), width: pillWidth, height: pillHeight),
+        Rect.fromCenter(
+            center: Offset(center.dx, center.dy - 48),
+            width: pillWidth,
+            height: pillHeight),
         const Radius.circular(14),
       );
       canvas.drawRRect(pillRect, Paint()..color = const Color(0xFFF0F0F0));
-      pillText.paint(canvas, Offset(center.dx - pillText.width / 2, center.dy - 48 - pillText.height / 2));
+      pillText.paint(
+          canvas,
+          Offset(center.dx - pillText.width / 2,
+              center.dy - 48 - pillText.height / 2));
 
       // Category name
       final nameLabel = TextPainter(
@@ -670,7 +592,8 @@ class _DonutWithLabelsPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
         textAlign: TextAlign.center,
       )..layout();
-      nameLabel.paint(canvas, Offset(center.dx - nameLabel.width / 2, center.dy - 22));
+      nameLabel.paint(
+          canvas, Offset(center.dx - nameLabel.width / 2, center.dy - 22));
 
       // Category amount
       final amountPainter = TextPainter(
@@ -685,7 +608,8 @@ class _DonutWithLabelsPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
         textAlign: TextAlign.center,
       )..layout();
-      amountPainter.paint(canvas, Offset(center.dx - amountPainter.width / 2, center.dy - 4));
+      amountPainter.paint(
+          canvas, Offset(center.dx - amountPainter.width / 2, center.dy - 4));
 
       // "of total"
       final ofLabel = TextPainter(
@@ -696,7 +620,8 @@ class _DonutWithLabelsPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
         textAlign: TextAlign.center,
       )..layout();
-      ofLabel.paint(canvas, Offset(center.dx - ofLabel.width / 2, center.dy + 24));
+      ofLabel.paint(
+          canvas, Offset(center.dx - ofLabel.width / 2, center.dy + 24));
       return;
     }
 
@@ -721,11 +646,17 @@ class _DonutWithLabelsPainter extends CustomPainter {
       final pillWidth = pillText.width + 20;
       const pillHeight = 28.0;
       final pillRect = RRect.fromRectAndRadius(
-        Rect.fromCenter(center: Offset(center.dx, center.dy - 48), width: pillWidth, height: pillHeight),
+        Rect.fromCenter(
+            center: Offset(center.dx, center.dy - 48),
+            width: pillWidth,
+            height: pillHeight),
         const Radius.circular(14),
       );
       canvas.drawRRect(pillRect, Paint()..color = const Color(0xFFF0F0F0));
-      pillText.paint(canvas, Offset(center.dx - pillText.width / 2, center.dy - 48 - pillText.height / 2));
+      pillText.paint(
+          canvas,
+          Offset(center.dx - pillText.width / 2,
+              center.dy - 48 - pillText.height / 2));
     }
 
     // "You've Spent" label
@@ -737,7 +668,8 @@ class _DonutWithLabelsPainter extends CustomPainter {
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.center,
     )..layout();
-    spentLabel.paint(canvas, Offset(center.dx - spentLabel.width / 2, center.dy - 22));
+    spentLabel.paint(
+        canvas, Offset(center.dx - spentLabel.width / 2, center.dy - 22));
 
     // Amount
     final amountPainter = TextPainter(
@@ -752,7 +684,8 @@ class _DonutWithLabelsPainter extends CustomPainter {
       textDirection: TextDirection.ltr,
       textAlign: TextAlign.center,
     )..layout();
-    amountPainter.paint(canvas, Offset(center.dx - amountPainter.width / 2, center.dy - 4));
+    amountPainter.paint(
+        canvas, Offset(center.dx - amountPainter.width / 2, center.dy - 4));
 
     // "of ₹X" below amount
     if (budget > 0) {
@@ -764,7 +697,8 @@ class _DonutWithLabelsPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
         textAlign: TextAlign.center,
       )..layout();
-      ofLabel.paint(canvas, Offset(center.dx - ofLabel.width / 2, center.dy + 24));
+      ofLabel.paint(
+          canvas, Offset(center.dx - ofLabel.width / 2, center.dy + 24));
     }
   }
 

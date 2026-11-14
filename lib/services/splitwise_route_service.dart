@@ -54,38 +54,6 @@ class SplitwiseRouteService {
     throw const FormatException('Unexpected Splitwise response format');
   }
 
-  Future<Map<String, dynamic>> _postSplitwise(
-    String endpoint,
-    Map<String, String> fields,
-    Future<void> Function() reauthenticate,
-  ) async {
-    final body = fields.entries
-        .map((entry) =>
-            '${Uri.encodeQueryComponent(entry.key)}=${Uri.encodeQueryComponent(entry.value)}')
-        .join('&');
-    final response = await SplitwiseSessionService.instance.post(
-      Uri.parse('https://secure.splitwise.com/api/v3.0/$endpoint'),
-      headers: const {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: body,
-      reauthenticate: reauthenticate,
-    );
-
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError(
-        'Splitwise API request failed with status ${response.statusCode}',
-      );
-    }
-
-    final decoded = jsonDecode(response.body);
-    if (decoded is! Map<String, dynamic>) {
-      throw const FormatException('Unexpected Splitwise response format');
-    }
-    if (decoded['errors'] is Map && (decoded['errors'] as Map).isNotEmpty) {
-      throw StateError((decoded['errors'] as Map).toString());
-    }
-    return decoded;
-  }
-
   Future<List<Map<String, dynamic>>> getFriends({
     Future<void> Function()? reauthenticate,
   }) async {
@@ -139,36 +107,6 @@ class SplitwiseRouteService {
     } finally {
       await _mySqlService.disconnect();
     }
-  }
-
-  Future<List<Map<String, dynamic>>> getFriendExpenses({
-    required String friendId,
-    Future<void> Function()? reauthenticate,
-  }) async {
-    final response = await _fetchSplitwise(
-      'get_expenses?friend_id=${Uri.encodeQueryComponent(friendId)}&limit=100',
-      reauthenticate ?? _missingReauthentication,
-    );
-    final expenses = response['expenses'] as List? ?? const [];
-    return expenses.whereType<Map>().map((expense) {
-      final data = Map<String, dynamic>.from(expense);
-      final users = data['users'] as List? ?? const [];
-      final friend = users.whereType<Map>().cast<Map>().firstWhere(
-            (user) =>
-                user['user'] is Map &&
-                (user['user'] as Map)['id']?.toString() == friendId,
-            orElse: () => const <String, dynamic>{},
-          );
-      final friendOwed = _toDouble(friend['owed_share']);
-      final friendPaid = _toDouble(friend['paid_share']);
-      return {
-        'id': data['id']?.toString() ?? '',
-        'description': data['description']?.toString() ?? '',
-        'date': data['date']?.toString() ?? '',
-        'amount': friendOwed - friendPaid,
-        'totalAmount': friendOwed - friendPaid,
-      };
-    }).toList();
   }
 
   Future<List<Map<String, dynamic>>> getUnsettledFriendExpenses({
@@ -231,35 +169,6 @@ class SplitwiseRouteService {
     } finally {
       await _mySqlService.disconnect();
     }
-  }
-
-  Future<void> createPayment({
-    required String friendId,
-    required double amount,
-    required bool currentUserPays,
-    Future<void> Function()? reauthenticate,
-  }) async {
-    final currentPaidShare = currentUserPays ? amount : 0;
-    final friendPaidShare = currentUserPays ? 0 : amount;
-    final currentOwedShare = friendPaidShare;
-    final friendOwedShare = currentPaidShare;
-    await _postSplitwise(
-      'create_expense',
-      {
-        'cost': amount.toStringAsFixed(2),
-        'description': 'Settlement',
-        'currency_code': 'INR',
-        'payment': 'true',
-        'split_equally': 'false',
-        'users__0__user_id': _currentUserId,
-        'users__0__paid_share': currentPaidShare.toStringAsFixed(2),
-        'users__0__owed_share': currentOwedShare.toStringAsFixed(2),
-        'users__1__user_id': friendId,
-        'users__1__paid_share': friendPaidShare.toStringAsFixed(2),
-        'users__1__owed_share': friendOwedShare.toStringAsFixed(2),
-      },
-      reauthenticate ?? _missingReauthentication,
-    );
   }
 
   Future<void> settleLocalExpenses({

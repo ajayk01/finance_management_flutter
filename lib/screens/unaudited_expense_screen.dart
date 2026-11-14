@@ -51,7 +51,11 @@ class _UnauditedExpenseScreenState extends State<UnauditedExpenseScreen> {
     final result = await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => AddTransactionScreen(prefill: tx, isEdit: true),
+        builder: (_) => AddTransactionScreen(
+          prefill: tx,
+          isEdit: true,
+          fromUnaudited: true,
+        ),
       ),
     );
     if (result == true) {

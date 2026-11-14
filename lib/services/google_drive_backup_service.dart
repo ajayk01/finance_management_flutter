@@ -41,13 +41,6 @@ class GoogleDriveBackupService {
     await _saveSessionState(account.email);
   }
 
-  Future<void> clearSavedSession() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_sessionEmailKey);
-    await prefs.remove(_sessionEnabledKey);
-    await _googleSignIn.signOut();
-  }
-
   Future<bool> hasSavedSession() async {
     final prefs = await SharedPreferences.getInstance();
     final enabled = prefs.getBool(_sessionEnabledKey) ?? false;

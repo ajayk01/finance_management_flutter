@@ -133,26 +133,9 @@ class AppDataCache {
     _totalInvestmentCache[key] = totalInvestment;
   }
 
-  void invalidateMonthlySummaryCache(String month, String year) {
-    final key = _txKey(month, year);
-    _monthlyExpenseByCategoryCache.remove(key);
-    _monthlyIncomeByCategoryCache.remove(key);
-    _totalIncomeCache.remove(key);
-    _totalExpenseCache.remove(key);
-    _totalInvestmentCache.remove(key);
-  }
-
   void removeTransaction(String month, String year, String txId) {
     final key = _txKey(month, year);
     _transactionsCache[key]?.removeWhere((t) => t.id == txId);
-  }
-
-  void invalidateTransactionCache(String month, String year) {
-    final key = _txKey(month, year);
-    _transactionsCache.remove(key);
-    _expenseByCategoryCache.remove(key);
-    _incomeByCategoryCache.remove(key);
-    invalidateMonthlySummaryCache(month, year);
   }
 
   void invalidateAllTransactionCaches() {
@@ -168,21 +151,11 @@ class AppDataCache {
 
   // ─── Invalidate specific caches ───────────────────────────
 
-  void invalidateCapsCache() {
-    _creditCardCaps = [];
-    _capsLoaded = false;
-  }
-
   void invalidateAccountsCache() {
     _bankAccounts = [];
     _creditCardAccounts = [];
     _investmentAccounts = [];
     _accountsLoaded = false;
-  }
-
-  void invalidateCategoriesCache() {
-    _categories = [];
-    _categoriesLoaded = false;
   }
 
   // ─── Direct setters for cache ────────────────────────────
@@ -264,15 +237,6 @@ class AppDataCache {
     }
   }
 
-  Future<void> refreshAll() async {
-    await Future.wait([
-      refreshAccounts(),
-      refreshCategories(),
-      refreshCaps(),
-      refreshGroups(),
-    ]);
-  }
-
   // ─── Ensure loaded (load from cache if not yet loaded) ────
 
   Future<void> ensureAccounts() async {
@@ -283,109 +247,12 @@ class AppDataCache {
     if (!_categoriesLoaded) await refreshCategories();
   }
 
-  Future<void> ensureCaps() async {
-    if (!_capsLoaded) await refreshCaps();
-  }
-
-  Future<void> ensureGroups() async {
-    if (!_groupsLoaded) await refreshGroups();
-  }
-
-  // ─── Direct update (when data already fetched elsewhere) ───
-
-  void updateAccounts(Map<String, dynamic> data) => _parseAccounts(data);
-  void updateCategories(Map<String, dynamic> data) => _parseCategories(data);
-  void updateCaps(Map<String, dynamic> data) => _parseCaps(data);
-  void updateGroups(Map<String, dynamic> data) => _parseGroups(data);
-
-  // ─── Parsing helpers ──────────────────────────────────────
-
-  void _parseAccounts(Map<String, dynamic> data) {
-    _bankAccounts = (data['bankAccounts'] as List? ?? [])
-        .map((j) => BankAccount.fromJson(j))
-        .toList();
-    _creditCardAccounts = (data['creditCardAccounts'] as List? ?? [])
-        .map((j) => CreditCardAccount.fromJson(j))
-        .toList();
-    _investmentAccounts = (data['investmentAccounts'] as List? ?? [])
-        .map((j) => InvestmentAccount.fromJson(j))
-        .toList();
-    _accountsLoaded = true;
-  }
-
-  void _parseCategories(Map<String, dynamic> data) {
-    var cats = (data['categories'] as List? ?? [])
-        .map((j) => Category.fromJson(j))
-        .toList();
-    final subCats = (data['subCategories'] as List? ?? [])
-        .map((j) => SubCategory.fromJson(j))
-        .toList();
-    // Merge top-level subCategories into their parent categories
-    for (int i = 0; i < cats.length; i++) {
-      final cat = cats[i];
-      if (cat.subCategories.isEmpty) {
-        final matching =
-            subCats.where((s) => s.categoryId == cat.id).toList();
-        if (matching.isNotEmpty) {
-          cats[i] = Category(
-            id: cat.id,
-            name: cat.name,
-            budget: cat.budget,
-            type: cat.type,
-            subCategories: matching,
-          );
-        }
-      }
-    }
-    _categories = cats;
-    _categoriesLoaded = true;
-  }
-
-  void _parseCaps(Map<String, dynamic> data) {
-    _creditCardCaps =
-        (data['creditCardCaps'] as List? ?? data['caps'] as List? ?? [])
-            .map((j) => CreditCardCap.fromJson(j))
-            .toList();
-    _capsLoaded = true;
-  }
-
-  void _parseGroups(Map<String, dynamic> data) {
-    _splitwiseGroups = (data['groups'] as List? ?? [])
-        .map((j) => SplitwiseGroup.fromJson(j))
-        .toList();
-    _groupsLoaded = true;
-  }
-
   // ─── In-memory session / auth ─────────────────────────────
 
   String? _sessionCookie;
-  String? _username;
-  String? _zohoAccessToken;
-  String? _zohoRefreshToken;
 
   String? getSessionCookie() => _sessionCookie;
   void saveSessionCookie(String cookie) => _sessionCookie = cookie;
-
-  String? getUsername() => _username;
-  void saveUsername(String username) => _username = username;
-
-  void clearSession() {
-    _sessionCookie = null;
-    _username = null;
-  }
-
-  // ─── In-memory Zoho tokens ────────────────────────────────
-
-  String? getZohoAccessToken() => _zohoAccessToken;
-  void saveZohoAccessToken(String token) => _zohoAccessToken = token;
-
-  String? getZohoRefreshToken() => _zohoRefreshToken;
-  void saveZohoRefreshToken(String token) => _zohoRefreshToken = token;
-
-  void clearZohoTokens() {
-    _zohoAccessToken = null;
-    _zohoRefreshToken = null;
-  }
 
   /// Clear all cached data (e.g. on logout)
   void clear() {

@@ -10,12 +10,14 @@ class AddTransactionScreen extends StatefulWidget {
   final TransactionModel? prefill;
   final bool isEdit;
   final bool fromNotification;
+  final bool fromUnaudited;
   final Set<String> lockFields;
   const AddTransactionScreen(
       {super.key,
       this.prefill,
       this.isEdit = false,
       this.fromNotification = false,
+      this.fromUnaudited = false,
       this.lockFields = const {}});
 
   @override
@@ -1179,8 +1181,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                         signed: true, decimal: true),
                     prefix: '₹ ',
                     readOnly: widget.fromNotification ||
-                        widget.lockFields.contains('amount') ||
-                        (widget.isEdit && _selectedType == 1),
+                        widget.fromUnaudited ||
+                        widget.lockFields.contains('amount'),
                     inputFormatters: [
                       FilteringTextInputFormatter.allow(
                           RegExp(r'^-?\d*\.?\d*')),
@@ -1204,7 +1206,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                       keyboardType: const TextInputType.numberWithOptions(
                           signed: false, decimal: true),
                       prefix: '₹ ',
-                      readOnly: widget.fromNotification,
+                      readOnly:
+                          widget.fromNotification || widget.fromUnaudited,
                       inputFormatters: [
                         FilteringTextInputFormatter.allow(
                             RegExp(r'^\d*\.?\d*')),
@@ -1272,7 +1275,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                       value: _selectedFromAccount,
                       icon: Icons.account_balance_outlined,
                       onTap: widget.fromNotification ||
-                              widget.isEdit ||
+                              widget.fromUnaudited ||
                               widget.lockFields.contains('account')
                           ? null
                           : () => _showFromAccountPicker(),
@@ -1306,7 +1309,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                           ? Icons.credit_card
                           : Icons.account_balance_outlined,
                       onTap: widget.fromNotification ||
-                              widget.isEdit ||
+                              widget.fromUnaudited ||
                               widget.lockFields.contains('account')
                           ? null
                           : () => _showAccountPicker(),
@@ -1661,7 +1664,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
 
   // ── Date & Time Field ──
   Widget _buildDateTimeField() {
-    final locked = widget.fromNotification || widget.isEdit;
+    final locked = widget.fromNotification || widget.fromUnaudited;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

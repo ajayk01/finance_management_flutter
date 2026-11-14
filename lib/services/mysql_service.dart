@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max;
 
@@ -8,7 +7,6 @@ import 'package:mysql_client/exception.dart';
 import 'package:mysql_client/mysql_client.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../utils/mysql_insert_utils.dart';
 
 class MySqlConfig {
   const MySqlConfig({
@@ -196,38 +194,6 @@ class MySqlService {
       }
       rethrow;
     }
-  }
-
-  Future<void> insertSampleRow({String tableName = 'transactions'}) async {
-    final params = MySqlInsertUtils.sampleTransactionRow();
-    await insertTransactionRow(
-      tableName: tableName,
-      title: params['title'] as String,
-      amount: (params['amount'] as num).toDouble(),
-      category: params['category'] as String,
-    );
-  }
-
-  Future<void> insertTransactionRow({
-    required String tableName,
-    required String title,
-    required double amount,
-    required String category,
-  }) async {
-    final conn = _conn;
-    if (conn == null) {
-      throw StateError(
-          'MySQL connection is not initialized. Call connect() first.');
-    }
-
-    final query = MySqlInsertUtils.buildTransactionInsertQuery(tableName);
-    final params = MySqlInsertUtils.buildTransactionParams(
-      title: title,
-      amount: amount,
-      category: category,
-    );
-
-    await conn.execute(query, params);
   }
 
   Future<Map<String, dynamic>> executeReadQuery(
@@ -434,105 +400,6 @@ class MySqlService {
     }
 
     return definitions;
-  }
-
-  Future<String> backupAllTablesToTxt({
-    MySqlConfig? config,
-    String? outputDirectoryPath,
-    String fileNamePrefix = 'mysql_backup',
-  }) async {
-    var openedHere = false;
-
-    if (_conn == null) {
-      await connect(config ?? MySqlConfig.fromDotEnv());
-      openedHere = true;
-    }
-
-    final conn = _conn;
-    if (conn == null) {
-      throw StateError(
-        'MySQL connection is not initialized. Call connect() first.',
-      );
-    }
-
-    try {
-      final tablesResult = await conn.execute('SHOW TABLES');
-      if (tablesResult.cols.isEmpty) {
-        throw StateError('Could not read table names from the database.');
-      }
-
-      final tableNameColumn = tablesResult.cols.first.name;
-      final encoder = const JsonEncoder.withIndent('  ');
-      final buffer = StringBuffer()
-        ..writeln(
-            'Database: ${config?.databaseName ?? MySqlConfig.fromDotEnv().databaseName}')
-        ..writeln('Generated at: ${DateTime.now().toIso8601String()}')
-        ..writeln();
-
-      for (final tableRow in tablesResult.rows) {
-        final tableName =
-            tableRow.typedColByName<String>(tableNameColumn)?.trim() ?? '';
-        if (tableName.isEmpty) {
-          continue;
-        }
-
-        final escapedTableName = _escapeIdentifier(tableName);
-        buffer
-          ..writeln('===== TABLE: $tableName =====')
-          ..writeln();
-
-        final createTableResult =
-            await conn.execute('SHOW CREATE TABLE `$escapedTableName`');
-
-        if (createTableResult.rows.isNotEmpty) {
-          final createTableRow = createTableResult.rows.first;
-          final createSqlColumn = createTableResult.cols.length > 1
-              ? createTableResult.cols.elementAt(1).name
-              : createTableResult.cols.first.name;
-          final createSql =
-              createTableRow.typedColByName<String>(createSqlColumn) ?? '';
-
-          buffer
-            ..writeln('SCHEMA:')
-            ..writeln(createSql)
-            ..writeln();
-        }
-
-        final rowsResult =
-            await conn.execute('SELECT * FROM `$escapedTableName`');
-
-        buffer.writeln('ROWS:');
-        if (rowsResult.rows.isEmpty) {
-          buffer.writeln('(no rows)');
-        } else {
-          for (final row in rowsResult.rows) {
-            buffer.writeln(encoder.convert(_rowToMap(rowsResult, row)));
-          }
-        }
-
-        buffer.writeln();
-      }
-
-      final targetDirectory = outputDirectoryPath ??
-          (await getApplicationDocumentsDirectory()).path;
-      final directory = Directory(targetDirectory);
-      if (!await directory.exists()) {
-        await directory.create(recursive: true);
-      }
-
-      final timestamp = DateTime.now()
-          .toIso8601String()
-          .replaceAll(':', '-')
-          .replaceAll('.', '-');
-      final filePath = '${directory.path}/$fileNamePrefix-$timestamp.txt';
-      final file = File(filePath);
-      await file.writeAsString(buffer.toString());
-      return file.path;
-    } finally {
-      if (openedHere) {
-        await disconnect();
-      }
-    }
   }
 
   Future<String> backupDatabaseWithMysqldump({

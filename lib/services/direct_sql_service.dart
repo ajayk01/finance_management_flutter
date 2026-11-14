@@ -1246,82 +1246,6 @@ WHERE ID = :id
     );
   }
 
-  static Future<void> updateUnauditedExpense({
-    required String transactionId,
-    required String categoryId,
-    String? subCategoryId,
-    required String description,
-  }) async {
-    final parsedTransactionId = int.tryParse(transactionId);
-    final parsedCategoryId = int.tryParse(categoryId);
-    final parsedSubCategoryId = subCategoryId == null || subCategoryId.isEmpty
-        ? null
-        : int.tryParse(subCategoryId);
-    if (parsedTransactionId == null || parsedCategoryId == null) {
-      throw ArgumentError('Invalid transaction or category id');
-    }
-    if (subCategoryId != null &&
-        subCategoryId.isNotEmpty &&
-        parsedSubCategoryId == null) {
-      throw ArgumentError('Invalid subCategoryId: $subCategoryId');
-    }
-
-    final config = MySqlConfig.fromDotEnv();
-    final service = MySqlService();
-    await service.connect(config);
-    await service.executeWriteQuery(
-      '''
-UPDATE Transactions
-SET CATEGORY_ID = :categoryId,
-    SUB_CATEGORY_ID = :subCategoryId,
-    NOTES = :description
-WHERE ID = :transactionId AND TRANSCATION_TYPE = 1
-''',
-      {
-        'categoryId': parsedCategoryId,
-        'subCategoryId': parsedSubCategoryId,
-        'description': description.trim(),
-        'transactionId': parsedTransactionId,
-      },
-    );
-  }
-
-  static Future<void> markSplitwiseTransactionsSettled({
-    required String friendId,
-    required List<String> transactionIds,
-  }) async {
-    final parsedTransactionIds =
-        transactionIds.map(int.tryParse).whereType<int>().toSet().toList();
-
-    if (friendId.trim().isEmpty || parsedTransactionIds.isEmpty) {
-      return;
-    }
-
-    final config = MySqlConfig.fromDotEnv();
-    final service = MySqlService();
-    await service.connect(config);
-
-    final placeholders = List.generate(
-      parsedTransactionIds.length,
-      (index) => ':transactionId$index',
-    ).join(', ');
-    final params = <String, dynamic>{'friendId': friendId};
-    for (var index = 0; index < parsedTransactionIds.length; index++) {
-      params['transactionId$index'] = parsedTransactionIds[index];
-    }
-
-    await service.executeWriteQuery(
-      'UPDATE SplitwiseTransactions st '
-      'JOIN SplitwiseFriends sf ON sf.ID = st.FRIEND_ID '
-      'SET st.IS_SETTLED = 1 '
-      'WHERE (sf.ID = :friendId OR sf.SPLITWISE_FRIEND_ID = :friendId) '
-      'AND st.TRANSACTION_ID IN ($placeholders) '
-      'AND COALESCE(st.IS_SETTLED, 0) = 0',
-      params,
-    );
-    await service.disconnect();
-  }
-
   static Future<TransactionModel?> getTransactionById(
       String transactionId) async {
     final parsedId = int.tryParse(transactionId);
@@ -2344,44 +2268,6 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
                 'categoryId': subCategory.categoryId,
               })
           .toList(),
-    };
-  }
-
-  static Future<Map<String, double>> getTransactionTypesSum(
-      String month, String year) async {
-    final range = _getMonthRangeTimestamps(month, year);
-    final fromTimestamp = range.fromTimestamp;
-    final toTimestamp = range.toTimestamp;
-
-    // Subtract only amounts still owed to friends from the transaction's amount.
-    // For normal transactions (no splitwise rows), use the full AMOUNT.
-    String sql = "SELECT "
-        "COALESCE(SUM(CASE WHEN t.TRANSCATION_TYPE = 2 THEN t.AMOUNT - COALESCE(st.total_split, 0) ELSE 0 END), 0) AS total_income, "
-        "COALESCE(SUM(CASE WHEN t.TRANSCATION_TYPE = 1 THEN t.AMOUNT - COALESCE(st.total_split, 0) ELSE 0 END), 0) AS total_expense, "
-        "COALESCE(SUM(CASE WHEN t.TRANSCATION_TYPE = 3 THEN t.AMOUNT - COALESCE(st.total_split, 0) ELSE 0 END), 0) AS total_investment "
-        "FROM Transactions t "
-        "LEFT JOIN ("
-        "SELECT TRANSACTION_ID, SUM(SPLITED_AMOUNT) AS total_split "
-        "FROM SplitwiseTransactions "
-        "WHERE COALESCE(IS_SETTLED, 0) = 0 "
-        "GROUP BY TRANSACTION_ID"
-        ") st ON st.TRANSACTION_ID = t.ID "
-        "WHERE t.DATE >= $fromTimestamp AND t.DATE <= $toTimestamp";
-    print('Executing SQL: $sql');
-    MySqlConfig config = MySqlConfig.fromDotEnv();
-    MySqlService service = MySqlService();
-    await service.connect(config);
-    final results = await service.executeReadQuery(sql);
-    print('getAccountsSum results: $results');
-    final rows = (results['rows'] as List? ?? []);
-    final firstRow = rows.isNotEmpty
-        ? Map<String, dynamic>.from(rows.first as Map)
-        : const <String, dynamic>{};
-
-    return {
-      'total_income': _toDouble(firstRow['total_income']),
-      'total_expense': _toDouble(firstRow['total_expense']),
-      'total_investment': _toDouble(firstRow['total_investment']),
     };
   }
 

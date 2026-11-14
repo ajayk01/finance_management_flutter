@@ -27,14 +27,6 @@ class ApiService {
     _sessionCookie = _cache.getSessionCookie();
   }
 
-  void setCookie(String cookie) {
-    _sessionCookie = cookie;
-  }
-
-  void clearCookie() {
-    _sessionCookie = null;
-  }
-
   // ─── Auth ────────────────────────────────────────────────
 
   Future<Map<String, dynamic>> login(String username, String password) async {
@@ -54,11 +46,7 @@ class ApiService {
         _sessionCookie = cookieValue;
         _cache.saveSessionCookie(cookieValue);
       }
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      if (data['username'] != null) {
-        _cache.saveUsername(data['username'] as String);
-      }
-      return data;
+      return jsonDecode(response.body) as Map<String, dynamic>;
     }
     throw ApiException(response.statusCode, response.body);
   }
@@ -71,15 +59,6 @@ class ApiService {
       return jsonDecode(response.body) as Map<String, dynamic>;
     }
     throw ApiException(response.statusCode, response.body);
-  }
-
-  Future<void> logout() async {
-    final uri = Uri.parse('$baseUrl/logout');
-    try {
-      await _client.post(uri, headers: _headers);
-    } catch (_) {}
-    _sessionCookie = null;
-    _cache.clearSession();
   }
 
   // ─── Generic Helpers ───────────────────────────────────────
@@ -102,82 +81,10 @@ class ApiService {
     throw ApiException(response.statusCode, response.body);
   }
 
-  Future<Map<String, dynamic>> _post(
-      String endpoint, Map<String, dynamic> body) async {
-    final uri = Uri.parse('$baseUrl$endpoint');
-    debugPrint('[API POST] $uri body: ${jsonEncode(body)}');
-    final response =
-        await _client.post(uri, headers: _headers, body: jsonEncode(body));
-    debugPrint('[API POST] $endpoint → ${response.statusCode}');
-    if (response.statusCode == 200 || response.statusCode == 201) {
-      final data = jsonDecode(response.body) as Map<String, dynamic>;
-      debugPrint('[API POST] $endpoint response: ${response.body.length > 500 ? response.body.substring(0, 500) : response.body}');
-      return data;
-    }
-    debugPrint('[API POST] $endpoint ERROR: ${response.body}');
-    throw ApiException(response.statusCode, response.body);
-  }
-
-  Future<Map<String, dynamic>> _put(
-      String endpoint, Map<String, dynamic> body) async {
-    final uri = Uri.parse('$baseUrl$endpoint');
-    debugPrint('[API PUT] $uri body: ${jsonEncode(body)}');
-    final response =
-        await _client.put(uri, headers: _headers, body: jsonEncode(body));
-    debugPrint('[API PUT] $endpoint → ${response.statusCode}');
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    }
-    debugPrint('[API PUT] $endpoint ERROR: ${response.body}');
-    throw ApiException(response.statusCode, response.body);
-  }
-
-
-  Future<Map<String, dynamic>> calculateXirr(String investmentAccountId) =>
-      _post('/calculate-xirr',
-          {'investmentAccountId': investmentAccountId});
-
   // ─── 10. Categories ───────────────────────────────────────
 
   Future<Map<String, dynamic>> getCategories({String type = 'all'}) =>
       _get('/categories', {'type': type});
-
-  // ─── 12. Credit Card Caps ─────────────────────────────────
-
-
-  Future<Map<String, dynamic>> createCreditCardCap({
-    required String creditCardId,
-    required String capName,
-    required double capTotalAmount,
-    required double capPercentage,
-    double rewardPerAmount = 100,
-  }) =>
-      _post('/credit-card-caps', {
-        'creditCardId': creditCardId,
-        'capName': capName,
-        'capTotalAmount': capTotalAmount,
-        'capPercentage': capPercentage,
-        'rewardPerAmount': rewardPerAmount,
-      });
-
-  Future<Map<String, dynamic>> getFriendTransactions({
-    required String friendId,
-    String? friendName,
-  }) {
-    final params = <String, String>{'friendId': friendId};
-    if (friendName != null) params['friendName'] = friendName;
-    return _get('/friend-transactions', params);
-  }
-
-  // ─── 17. Friends Balance ──────────────────────────────────
-
-  Future<Map<String, dynamic>> getFriendsBalance({bool refresh = false}) =>
-      _get('/friends-balance',
-          refresh ? {'refresh': 'true'} : null);
-
-  Future<Map<String, dynamic>> analyzeMfPortfolio(
-          List<Map<String, dynamic>> transactions) =>
-      _post('/mf-portfolio-analysis', {'transactions': transactions});
 
   // ─── 22. Monthly Income ───────────────────────────────────
 
@@ -187,94 +94,6 @@ class ApiService {
   }) =>
       _get('/monthly-income', {'month': month, 'year': year});
 
-  // ─── 23. Monthly Investments ──────────────────────────────
-
-  Future<Map<String, dynamic>> getMonthlyInvestments({
-    required String month,
-    required String year,
-  }) =>
-      _get('/monthly-investments', {'month': month, 'year': year});
-
-  // ─── 24. Pay CC Bill ──────────────────────────────────────
-
-  Future<Map<String, dynamic>> payCcBill({
-    required String creditCardId,
-    required String bankAccountId,
-    required double amount,
-    int? date,
-    String? description,
-  }) {
-    final body = <String, dynamic>{
-      'creditCardId': creditCardId,
-      'bankAccountId': bankAccountId,
-      'amount': amount,
-    };
-    if (date != null) body['date'] = date;
-    if (description != null) body['description'] = description;
-    return _post('/pay-cc-bill', body);
-  }
-
-  // ─── 25. Settle Up ────────────────────────────────────────
-
-  Future<Map<String, dynamic>> settleUp({
-    required String friendId,
-    required String bankAccountId,
-    required double totalSettlementAmount,
-    List<Map<String, dynamic>>? unsettledExpenses,
-    List<String>? settledTransactionIds,
-    int? date,
-  }) {
-    final body = <String, dynamic>{
-      'friendId': friendId,
-      'bankAccountId': bankAccountId,
-      'totalSettlementAmount': totalSettlementAmount,
-    };
-    if (unsettledExpenses != null) {
-      body['unsettledExpenses'] = unsettledExpenses;
-    }
-    if (settledTransactionIds != null) {
-      body['settledTransactionIds'] = settledTransactionIds;
-    }
-    if (date != null) body['date'] = date;
-    return _post('/settle-up', body);
-  }
-
-  // ─── 27. Splitwise Sync ───────────────────────────────────
-
-  Future<Map<String, dynamic>> syncSplitwise() =>
-      _get('/splitwise-sync', null);
-
-  // ─── 28. Total Investments ────────────────────────────────
-
-  
-  // ─── 29. Unaudited Expenses ───────────────────────────────
-
-  Future<Map<String, dynamic>> getUnauditedExpenses() =>
-      _get('/unaudited-expenses', null);
-
-  Future<Map<String, dynamic>> updateUnauditedExpenses(
-          List<Map<String, dynamic>> updates) =>
-      _put('/unaudited-expenses', {'updates': updates});
-
-  Future<Map<String, dynamic>> deleteUnauditedExpenses(
-      List<String> ids) async {
-    final uri = Uri.parse('$baseUrl/unaudited-expenses');
-    final request = http.Request('DELETE', uri)
-      ..headers.addAll(_headers)
-      ..body = jsonEncode({'ids': ids});
-    debugPrint('[API DELETE] $uri body: ${request.body}');
-    final streamed = await _client.send(request);
-    final response = await http.Response.fromStream(streamed);
-    debugPrint('[API DELETE] /unaudited-expenses → ${response.statusCode}');
-    if (response.statusCode == 200) {
-      return jsonDecode(response.body) as Map<String, dynamic>;
-    }
-    throw ApiException(response.statusCode, response.body);
-  }
-
-  // ─── 30. Unsettled Splitwise Expenses ─────────────────────
-
- 
   // ─── 31. Yearly Summary ───────────────────────────────────
 
   Future<Map<String, dynamic>> getYearlySummary(String year) =>
