@@ -172,35 +172,37 @@ class TransactionModel {
     time = normalized.time;
 
     return TransactionModel(
-        id: json['id'].toString(),
-        date: date,
-        time: time,
-        description: json['description'] ?? '',
-        amount: _toDouble(json['amount']),
-        charges: _toDouble(json['charges']),
-        rewards: _toDouble(json['rewards']),
-        rewardsBase: _toDouble(json['rewardsBase']),
-        rewardsExtra: _toDouble(json['rewardsExtra']),
-        rewardsName: json['rewardsName']?.toString() ?? '',
-        type: json['type'] ?? '',
-        category: json['category'],
-        subCategory: json['subCategory'],
-        accountId: json['accountId']?.toString(),
-        accountName: json['accountName'],
-        categoryId: json['categoryId']?.toString(),
-        subCategoryId: json['subCategoryId']?.toString(),
-        investmentAccountId: json['investmentAccountId']?.toString(),
-        investmentAccountName: json['investmentAccountName'],
-        splitwiseDetails: json['splitwiseDetails'] is List ? json['splitwiseDetails'] : null,
-        splitwiseGroupId: json['splitwiseGroupId']?.toString(),
-        splitwiseUserIds: json['splitwiseUserIds'] is List ? json['splitwiseUserIds'] : null,
-        includeSplitwise: json['includeSplitwise'] == true,
-        splitType: json['splitType']?.toString(),
-        mccCodeId: json['mccCodeId']?.toString(),
-        creditCardCapId: json['creditCardCapId']?.toString(),
-        fromAccountId: json['fromAccountId']?.toString(),
-        toAccountId: json['toAccountId']?.toString(),
-      );
+      id: json['id'].toString(),
+      date: date,
+      time: time,
+      description: json['description'] ?? '',
+      amount: _toDouble(json['amount']),
+      charges: _toDouble(json['charges']),
+      rewards: _toDouble(json['rewards']),
+      rewardsBase: _toDouble(json['rewardsBase']),
+      rewardsExtra: _toDouble(json['rewardsExtra']),
+      rewardsName: json['rewardsName']?.toString() ?? '',
+      type: json['type'] ?? '',
+      category: json['category'],
+      subCategory: json['subCategory'],
+      accountId: json['accountId']?.toString(),
+      accountName: json['accountName'],
+      categoryId: json['categoryId']?.toString(),
+      subCategoryId: json['subCategoryId']?.toString(),
+      investmentAccountId: json['investmentAccountId']?.toString(),
+      investmentAccountName: json['investmentAccountName'],
+      splitwiseDetails:
+          json['splitwiseDetails'] is List ? json['splitwiseDetails'] : null,
+      splitwiseGroupId: json['splitwiseGroupId']?.toString(),
+      splitwiseUserIds:
+          json['splitwiseUserIds'] is List ? json['splitwiseUserIds'] : null,
+      includeSplitwise: json['includeSplitwise'] == true,
+      splitType: json['splitType']?.toString(),
+      mccCodeId: json['mccCodeId']?.toString(),
+      creditCardCapId: json['creditCardCapId']?.toString(),
+      fromAccountId: json['fromAccountId']?.toString(),
+      toAccountId: json['toAccountId']?.toString(),
+    );
   }
 
   static ({String date, String? time}) _normalizeDateAndTime(
@@ -258,7 +260,10 @@ class TransactionModel {
     final trimmed = time.trim();
 
     // If time already carries timezone/ISO markers, parse with date and convert.
-    if (trimmed.contains('Z') || trimmed.contains('+') || trimmed.contains('-') || trimmed.contains('T')) {
+    if (trimmed.contains('Z') ||
+        trimmed.contains('+') ||
+        trimmed.contains('-') ||
+        trimmed.contains('T')) {
       final attempt = DateTime.tryParse('${date}T$trimmed');
       if (attempt != null) {
         final local = attempt.toLocal();
@@ -272,7 +277,8 @@ class TransactionModel {
     }
 
     // Trim seconds/millis for standard HH:mm(:ss[.sss]) inputs.
-    final timeOnlyMatch = RegExp(r'^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$').firstMatch(trimmed);
+    final timeOnlyMatch =
+        RegExp(r'^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$').firstMatch(trimmed);
     if (timeOnlyMatch != null) {
       final h = (int.tryParse(timeOnlyMatch.group(1)!) ?? 0)
           .toString()
@@ -395,6 +401,38 @@ class CreditCardCap {
       );
 }
 
+class RewardRedemptionMethod {
+  const RewardRedemptionMethod({
+    required this.id,
+    required this.name,
+    required this.valuePerPoint,
+    required this.charges,
+    required this.maxPercentage,
+  });
+
+  final String id;
+  final String name;
+  final int valuePerPoint;
+  final int charges;
+  final int maxPercentage;
+
+  bool get isStatementRedemption {
+    final normalized =
+        name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    return normalized == 'statement credit' ||
+        normalized == 'statement transfer';
+  }
+
+  factory RewardRedemptionMethod.fromJson(Map<String, dynamic> json) =>
+      RewardRedemptionMethod(
+        id: json['ID'].toString(),
+        name: json['REDEMPTION_NAME'] as String,
+        valuePerPoint: _toDouble(json['VALUE_PER_POINT']).toInt(),
+        charges: _toDouble(json['CHARGES']).toInt(),
+        maxPercentage: _toDouble(json['MAX_REDEMPTION_PERCENTAGE']).toInt(),
+      );
+}
+
 // ─── Splitwise Group ─────────────────────────────────────────
 class SplitwiseGroup {
   final String id;
@@ -407,8 +445,7 @@ class SplitwiseGroup {
     required this.members,
   });
 
-  factory SplitwiseGroup.fromJson(Map<String, dynamic> json) =>
-      SplitwiseGroup(
+  factory SplitwiseGroup.fromJson(Map<String, dynamic> json) => SplitwiseGroup(
         id: json['id'].toString(),
         name: json['name'] ?? '',
         members: (json['members'] as List? ?? [])

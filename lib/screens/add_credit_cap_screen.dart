@@ -4,7 +4,10 @@ import '../services/app_data_cache.dart';
 import '../services/direct_sql_service.dart';
 
 class AddCreditCapSheet extends StatefulWidget {
-  const AddCreditCapSheet({super.key});
+  const AddCreditCapSheet(
+      {super.key, this.embedded = false, this.onSubmittingChanged});
+  final bool embedded;
+  final ValueChanged<bool>? onSubmittingChanged;
 
   static Future<bool?> show(BuildContext context) {
     return showModalBottomSheet<bool>(
@@ -60,6 +63,7 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     if (!_formKey.currentState!.validate()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -71,6 +75,7 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
     }
 
     setState(() => _submitting = true);
+    widget.onSubmittingChanged?.call(true);
     try {
       final totalAmount =
           double.tryParse(_totalAmountController.text.trim()) ?? 0;
@@ -109,7 +114,10 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
         );
       }
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() => _submitting = false);
+        widget.onSubmittingChanged?.call(false);
+      }
     }
   }
 
@@ -117,11 +125,11 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      decoration: BoxDecoration(
+        color: widget.embedded ? const Color(0xFFF5F5F8) : Colors.white,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      padding: EdgeInsets.only(bottom: bottomInset),
+      padding: EdgeInsets.only(bottom: widget.embedded ? 0 : bottomInset),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
         child: Form(
@@ -130,7 +138,7 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildHeader(),
+              if (!widget.embedded) _buildHeader(),
               const SizedBox(height: 4),
               Text(
                 'Create a new reward cap for a credit card.',
@@ -165,9 +173,8 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
               const SizedBox(height: 6),
               TextFormField(
                 controller: _capNameController,
-                validator: (v) => (v == null || v.trim().isEmpty)
-                    ? 'Enter cap name'
-                    : null,
+                validator: (v) =>
+                    (v == null || v.trim().isEmpty) ? 'Enter cap name' : null,
                 decoration:
                     _inputDecoration(hint: 'e.g., Fuel, Grocery, Travel'),
               ),
@@ -179,9 +186,11 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
                 keyboardType: TextInputType.number,
                 decoration: _inputDecoration(hint: '0.00'),
                 validator: (v) {
-                  if (v == null || v.trim().isEmpty) return 'Enter total cap amount';
+                  if (v == null || v.trim().isEmpty)
+                    return 'Enter total cap amount';
                   final parsed = double.tryParse(v.trim());
-                  if (parsed == null || parsed < 0) return 'Enter a valid amount';
+                  if (parsed == null || parsed < 0)
+                    return 'Enter a valid amount';
                   return null;
                 },
               ),
@@ -196,9 +205,11 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
                   controller: _percentageController,
                 ),
                 validator: (v) {
-                  if (v == null || v.trim().isEmpty) return 'Enter cap percentage';
+                  if (v == null || v.trim().isEmpty)
+                    return 'Enter cap percentage';
                   final parsed = double.tryParse(v.trim());
-                  if (parsed == null || parsed < 0 || parsed > 100) return 'Enter a valid percentage (0-100)';
+                  if (parsed == null || parsed < 0 || parsed > 100)
+                    return 'Enter a valid percentage (0-100)';
                   return null;
                 },
               ),
@@ -213,9 +224,11 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
                   controller: _rewardPerAmountController,
                 ),
                 validator: (v) {
-                  if (v == null || v.trim().isEmpty) return 'Enter reward per amount';
+                  if (v == null || v.trim().isEmpty)
+                    return 'Enter reward per amount';
                   final parsed = double.tryParse(v.trim());
-                  if (parsed == null || parsed <= 0) return 'Enter a valid amount';
+                  if (parsed == null || parsed <= 0)
+                    return 'Enter a valid amount';
                   return null;
                 },
               ),
@@ -260,6 +273,12 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
   }
 
   InputDecoration _inputDecoration({required String hint}) {
+    if (widget.embedded) {
+      return InputDecoration(
+        hintText: hint,
+        hintStyle: TextStyle(color: Colors.grey.shade400),
+      ).applyDefaults(Theme.of(context).inputDecorationTheme);
+    }
     return InputDecoration(
       hintText: hint,
       hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 15),
@@ -334,7 +353,9 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
         ElevatedButton(
           onPressed: _submitting ? null : _submit,
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF3B82F6),
+            backgroundColor: widget.embedded
+                ? const Color(0xFF1E293B)
+                : const Color(0xFF3B82F6),
             disabledBackgroundColor: Colors.grey.shade300,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),

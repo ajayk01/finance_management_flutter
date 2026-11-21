@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:intl/intl.dart' hide TextDirection;
 import 'dart:math';
 import '../services/direct_sql_service.dart';
@@ -325,53 +326,12 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
   }
 
   Widget _buildCategoryLegend() {
-    final cats = _currentCategories;
-    final total = _currentTotal;
-    if (cats.isEmpty) return const SizedBox.shrink();
-
-    return Wrap(
-      spacing: 16,
-      runSpacing: 10,
-      children: List.generate(cats.length, (i) {
-        final cat = cats[i];
-        final percent = total > 0 ? (cat.amount / total * 100).round() : 0;
-        final isSelected = i == _touchedIndex;
-        return GestureDetector(
-          onTap: () =>
-              setState(() => _touchedIndex = _touchedIndex == i ? null : i),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? cat.color.withValues(alpha: 0.12)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: cat.color,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '${cat.name} $percent%',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                    color: Colors.grey.shade700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      }),
+    return _DonutLegend(
+      categories: _currentCategories,
+      total: _currentTotal,
+      selectedIndex: _touchedIndex,
+      onSelected: (index) =>
+          setState(() => _touchedIndex = _touchedIndex == index ? null : index),
     );
   }
 
@@ -445,6 +405,167 @@ class _ExpensePieChartState extends State<ExpensePieChart> {
   }
 }
 
+class _DonutLegend extends StatelessWidget {
+  const _DonutLegend({
+    required this.categories,
+    required this.total,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
+
+  final List<_ExpenseCategory> categories;
+  final double total;
+  final int? selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final cats = categories;
+    if (cats.isEmpty) return const SizedBox.shrink();
+
+    return Wrap(
+      spacing: 16,
+      runSpacing: 10,
+      children: List.generate(cats.length, (i) {
+        final cat = cats[i];
+        final percent = total > 0 ? (cat.amount / total * 100).round() : 0;
+        final isSelected = i == selectedIndex;
+        return GestureDetector(
+          onTap: () => onSelected(i),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: isSelected
+                  ? cat.color.withValues(alpha: 0.12)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: cat.color,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${cat.name} $percent%',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                    color: Colors.grey.shade700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+typedef AmountDonutSegment = ({String name, double amount, Color color});
+
+class AmountDonutChart extends StatefulWidget {
+  const AmountDonutChart({super.key, required this.segments});
+
+  final List<AmountDonutSegment> segments;
+
+  @override
+  State<AmountDonutChart> createState() => _AmountDonutChartState();
+}
+
+class _AmountDonutChartState extends State<AmountDonutChart> {
+  int? _selectedIndex;
+
+  @override
+  void didUpdateWidget(covariant AmountDonutChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!listEquals(oldWidget.segments, widget.segments)) {
+      _selectedIndex = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final categories = widget.segments
+        .where((segment) => segment.amount > 0)
+        .map((segment) =>
+            _ExpenseCategory(segment.name, segment.amount, segment.color))
+        .toList();
+    final total =
+        categories.fold<double>(0, (sum, category) => sum + category.amount);
+    final selected =
+        _selectedIndex == null ? null : categories[_selectedIndex!];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          height: 300,
+          width: double.infinity,
+          child: FittedBox(
+            fit: BoxFit.contain,
+            child: SizedBox(
+              width: 300,
+              height: 300,
+              child: LayoutBuilder(builder: (context, constraints) {
+                return Semantics(
+                  label: selected == null
+                      ? 'Total ${formatINR(total)}'
+                      : '${selected.name} ${formatINR(selected.amount)} of ${formatINR(total)}',
+                  child: GestureDetector(
+                    onTapDown: (details) {
+                      final center = Offset(constraints.maxWidth / 2, 150);
+                      final offset = details.localPosition - center;
+                      int? selected;
+                      if (offset.distance >= 82 &&
+                          offset.distance <= 138 &&
+                          total > 0) {
+                        final angle =
+                            (atan2(offset.dy, offset.dx) + pi / 2 + 2 * pi) %
+                                (2 * pi);
+                        double cumulative = 0;
+                        for (var index = 0;
+                            index < categories.length;
+                            index++) {
+                          cumulative +=
+                              categories[index].amount / total * 2 * pi;
+                          if (angle <= cumulative) {
+                            selected = index;
+                            break;
+                          }
+                        }
+                      }
+                      setState(() => _selectedIndex = selected);
+                    },
+                    child: CustomPaint(
+                      painter: _DonutWithLabelsPainter(categories, total,
+                          touchedIndex: _selectedIndex),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        _DonutLegend(
+          categories: categories,
+          total: total,
+          selectedIndex: _selectedIndex,
+          onSelected: (index) => setState(
+              () => _selectedIndex = _selectedIndex == index ? null : index),
+        ),
+      ],
+    );
+  }
+}
+
 class _ExpenseCategory {
   final String name;
   final double amount;
@@ -486,7 +607,7 @@ class _DonutWithLabelsPainter extends CustomPainter {
 
     for (int i = 0; i < categories.length; i++) {
       final fraction = categories[i].amount / total;
-      final sweepAngle = fraction * 2 * pi - gapAngle;
+      final sweepAngle = max(0.0, fraction * 2 * pi - gapAngle);
 
       final isSelected = i == touchedIndex;
       final radius = isSelected ? outerRadius + 4 : outerRadius;

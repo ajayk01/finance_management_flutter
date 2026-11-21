@@ -1206,8 +1206,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                       keyboardType: const TextInputType.numberWithOptions(
                           signed: false, decimal: true),
                       prefix: '₹ ',
-                      readOnly:
-                          widget.fromNotification || widget.fromUnaudited,
+                      readOnly: widget.lockFields.contains('charges'),
                       inputFormatters: [
                         FilteringTextInputFormatter.allow(
                             RegExp(r'^\d*\.?\d*')),

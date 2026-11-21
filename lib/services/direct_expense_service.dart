@@ -8,13 +8,25 @@ import 'splitwise_session_service.dart';
 class DirectExpenseService {
   static const int _transactionTypeExpense = 1;
 
+  /// Block size used when a cap has no REWARD_PER_AMOUNT configured.
+  static const double defaultRewardPerAmount = 100;
+
+  /// Points are earned per full [rewardPerAmount] block of the amount:
+  /// floor(amount / rewardPerAmount) x capPercentage (points per block).
+  /// e.g. 1849 / 200 = 9.245 -> 9 blocks x 4 = 36 points. The leftover part of
+  /// the amount below one block earns nothing. A missing block size falls
+  /// back to 100, matching how caps are loaded elsewhere.
   static int calculateRewardPoints({
     required double amount,
     required double capPercentage,
     required double rewardPerAmount,
   }) {
-    final flatPercentage = capPercentage <= 0 ? 0.0 : capPercentage;
-    return (amount * flatPercentage / 100).floor();
+    if (amount <= 0 || capPercentage <= 0) return 0;
+    final blockSize =
+        rewardPerAmount > 0 ? rewardPerAmount : defaultRewardPerAmount;
+    // Small epsilon so e.g. 600 / 200 stays 3 despite floating-point error.
+    final blocks = (amount / blockSize + 1e-9).floor();
+    return (blocks * capPercentage).floor();
   }
 
   static Future<Map<String, dynamic>> addExpense({
@@ -134,7 +146,7 @@ class DirectExpenseService {
             transactionId: transactionId,
             creditCardId: parsedAccount.id.toString(),
             capId: capId,
-            amount: amount,
+            amount: amount + charges,
             mccCodeId: mccCodeId,
           );
         }
@@ -255,7 +267,7 @@ WHERE ID = :id
                 transactionId: transactionId,
                 creditCardId: parsedAccount.id.toString(),
                 capId: capId,
-                amount: amount,
+                amount: amount + charges,
                 mccCodeId: mccCodeId,
               );
             }

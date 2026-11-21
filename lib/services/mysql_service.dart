@@ -7,7 +7,6 @@ import 'package:mysql_client/exception.dart';
 import 'package:mysql_client/mysql_client.dart';
 import 'package:path_provider/path_provider.dart';
 
-
 class MySqlConfig {
   const MySqlConfig({
     required this.host,
@@ -44,6 +43,48 @@ class MySqlConfig {
     if (password.trim().isEmpty) missing.add('MYSQL_PASSWORD');
     if (databaseName.trim().isEmpty) missing.add('MYSQL_DATABASE');
     return missing;
+  }
+}
+
+abstract interface class SqlTransaction {
+  Future<List<Map<String, dynamic>>> read(String query,
+      [Map<String, dynamic>? params]);
+  Future<void> write(String query, [Map<String, dynamic>? params]);
+}
+
+class SqlCommitUnconfirmedException implements Exception {
+  const SqlCommitUnconfirmedException(this.cause);
+  final Object cause;
+
+  @override
+  String toString() =>
+      'Redemption outcome is unconfirmed. Refresh the card balance '
+      'and transactions before trying again. ($cause)';
+}
+
+class _SqlTransaction implements SqlTransaction {
+  _SqlTransaction(this._connection);
+  final MySQLConnection _connection;
+
+  @override
+  Future<List<Map<String, dynamic>>> read(String query,
+      [Map<String, dynamic>? params]) async {
+    final result = await _connection
+        .execute(query, params)
+        .timeout(const Duration(seconds: 30));
+    return result.rows
+        .map((row) => <String, dynamic>{
+              for (final column in result.cols)
+                column.name: row.typedColByName<dynamic>(column.name),
+            })
+        .toList();
+  }
+
+  @override
+  Future<void> write(String query, [Map<String, dynamic>? params]) async {
+    await _connection
+        .execute(query, params)
+        .timeout(const Duration(seconds: 30));
   }
 }
 
@@ -168,6 +209,51 @@ class MySqlService {
   }
 
   Future<void> disconnect() async => invalidateConnection();
+
+  Future<void> runTransaction(
+    MySqlConfig config,
+    Future<void> Function(SqlTransaction) action,
+  ) async {
+    final missing = config.missingKeys();
+    if (missing.isNotEmpty) {
+      throw ArgumentError('Missing MySQL config keys: ${missing.join(', ')}');
+    }
+    // A separate connection keeps other screens' queries outside this transaction.
+    final connection = await MySQLConnection.createConnection(
+      host: config.host,
+      port: config.port,
+      userName: config.userName,
+      password: config.password,
+      databaseName: config.databaseName,
+      secure: config.secure,
+    );
+    try {
+      await connection.connect(timeoutMs: 10000).timeout(_connectTimeout);
+      await connection.execute('START TRANSACTION').timeout(_queryTimeout);
+      try {
+        await action(_SqlTransaction(connection));
+      } catch (error, stack) {
+        try {
+          await connection.execute('ROLLBACK').timeout(_queryTimeout);
+        } catch (rollbackError) {
+          stderr.writeln('Reward transaction rollback failed: $rollbackError');
+        }
+        Error.throwWithStackTrace(error, stack);
+      }
+      try {
+        await connection.execute('COMMIT').timeout(_queryTimeout);
+      } catch (error) {
+        throw SqlCommitUnconfirmedException(error);
+      }
+    } finally {
+      try {
+        await connection.close().timeout(const Duration(seconds: 2));
+      } catch (closeError) {
+        stderr.writeln(
+            'Unable to close redemption transaction connection: $closeError');
+      }
+    }
+  }
 
   /// Forget [conn] now and close it in the background; a dead socket can hang close().
   void _dropConnection(MySQLConnection conn) {

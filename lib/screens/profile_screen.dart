@@ -5,12 +5,14 @@ import 'add_credit_cap_screen.dart';
 import 'add_subcategory_screen.dart';
 import 'analytics_screen.dart';
 import 'backup_schedule_screen.dart';
-import 'credit_card_rewards_details_screen.dart';
 import 'local_server_screen.dart';
 import 'pay_cc_bill_screen.dart';
 import 'splitwise_screen.dart';
 import 'unaudited_expense_screen.dart';
 import 'mcc_code_screen.dart';
+import 'reward_redemption_setup_screen.dart';
+import 'credit_card_details_screen.dart';
+import 'recalculate_rewards_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -101,25 +103,44 @@ class ProfileScreen extends StatelessWidget {
             _buildSectionHeader('Credit & Bills'),
             const SizedBox(height: 8),
             _buildOptionTile(
+              icon: Icons.credit_card_outlined,
+              title: 'Credit Card Details',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const CreditCardDetailsScreen(),
+                ),
+              ),
+            ),
+            _buildOptionTile(
               icon: Icons.credit_score_outlined,
               title: 'Add Credit Cap',
               onTap: () => AddCreditCapSheet.show(context),
             ),
             _buildOptionTile(
-              icon: Icons.card_giftcard_outlined,
-              title: 'Credit Card Rewards Details',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const CreditCardRewardsDetailsScreen()),
-                );
-              },
-            ),
-            _buildOptionTile(
               icon: Icons.payment_rounded,
               title: 'Pay CC Bill',
               onTap: () => PayCcBillSheet.show(context),
+            ),
+            _buildOptionTile(
+              icon: Icons.redeem_outlined,
+              title: 'Reward Redemption Setup',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const RewardRedemptionSetupScreen(),
+                ),
+              ),
+            ),
+            _buildOptionTile(
+              icon: Icons.calculate_outlined,
+              title: 'Recalculate Rewards',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const RecalculateRewardsScreen(),
+                ),
+              ),
             ),
             _buildOptionTile(
               icon: Icons.discount_outlined,

@@ -2,7 +2,16 @@ import 'package:flutter/material.dart';
 import '../services/direct_sql_service.dart';
 
 class AddAccountScreen extends StatefulWidget {
-  const AddAccountScreen({super.key});
+  const AddAccountScreen(
+      {super.key,
+      this.initialAccountType = 0,
+      this.embedded = false,
+      this.onSubmittingChanged})
+      : assert(initialAccountType >= 0 && initialAccountType <= 2);
+
+  final int initialAccountType;
+  final bool embedded;
+  final ValueChanged<bool>? onSubmittingChanged;
 
   @override
   State<AddAccountScreen> createState() => _AddAccountScreenState();
@@ -25,6 +34,12 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     Icons.credit_card_outlined,
     Icons.trending_up_outlined,
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedType = widget.initialAccountType;
+  }
 
   @override
   void dispose() {
@@ -51,6 +66,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   bool get _isCreditCard => _selectedType == 1;
 
   Future<void> _submit() async {
+    if (_submitting) return;
     if (!_formKey.currentState!.validate()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -62,6 +78,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     }
 
     setState(() => _submitting = true);
+    widget.onSubmittingChanged?.call(true);
     try {
       final name = _nameController.text.trim();
       double initialBalance = 0;
@@ -70,8 +87,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
       if (_isCreditCard) {
         initialBalance =
             double.tryParse(_usedAmountController.text.trim()) ?? 0;
-        totalLimit =
-            double.tryParse(_totalLimitController.text.trim()) ?? 0;
+        totalLimit = double.tryParse(_totalLimitController.text.trim()) ?? 0;
       } else {
         initialBalance =
             double.tryParse(_initialBalanceController.text.trim()) ?? 0;
@@ -103,7 +119,10 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         );
       }
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() => _submitting = false);
+        widget.onSubmittingChanged?.call(false);
+      }
     }
   }
 
@@ -111,23 +130,26 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFF5F5F8),
-      appBar: AppBar(
-        backgroundColor: Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Color(0xFF1E293B)),
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: const Text(
-          'Add Account',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w700,
-            color: Color(0xFF1E293B),
-          ),
-        ),
-        centerTitle: true,
-      ),
+      resizeToAvoidBottomInset: !widget.embedded,
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              backgroundColor: Colors.white,
+              elevation: 0,
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back, color: Color(0xFF1E293B)),
+                onPressed: () => Navigator.pop(context),
+              ),
+              title: const Text(
+                'Add Account',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF1E293B),
+                ),
+              ),
+              centerTitle: true,
+            ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Form(
@@ -135,15 +157,18 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildTypeSelector(),
-              const SizedBox(height: 24),
+              if (!widget.embedded) ...[
+                _buildTypeSelector(),
+                const SizedBox(height: 24),
+              ],
               _buildTextField(
                 label: 'Account Name',
                 controller: _nameController,
                 hint: 'e.g. HDFC Savings',
                 icon: _typeIcons[_selectedType],
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Enter account name' : null,
+                validator: (v) => (v == null || v.trim().isEmpty)
+                    ? 'Enter account name'
+                    : null,
               ),
               const SizedBox(height: 16),
               if (_isCreditCard) ...[
@@ -155,9 +180,11 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                   keyboardType: TextInputType.number,
                   prefix: '₹ ',
                   validator: (v) {
-                    if (v == null || v.trim().isEmpty) return 'Enter used amount';
+                    if (v == null || v.trim().isEmpty)
+                      return 'Enter used amount';
                     final parsed = double.tryParse(v.trim());
-                    if (parsed == null || parsed < 0) return 'Enter a valid amount';
+                    if (parsed == null || parsed < 0)
+                      return 'Enter a valid amount';
                     return null;
                   },
                 ),
@@ -189,9 +216,11 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                   keyboardType: TextInputType.number,
                   prefix: '₹ ',
                   validator: (v) {
-                    if (v == null || v.trim().isEmpty) return 'Enter initial amount';
+                    if (v == null || v.trim().isEmpty)
+                      return 'Enter initial amount';
                     final parsed = double.tryParse(v.trim());
-                    if (parsed == null || parsed < 0) return 'Enter a valid amount';
+                    if (parsed == null || parsed < 0)
+                      return 'Enter a valid amount';
                     return null;
                   },
                 ),
@@ -304,7 +333,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(14),
-              borderSide: const BorderSide(color: Color(0xFF1E293B), width: 1.5),
+              borderSide:
+                  const BorderSide(color: Color(0xFF1E293B), width: 1.5),
             ),
             errorBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(14),

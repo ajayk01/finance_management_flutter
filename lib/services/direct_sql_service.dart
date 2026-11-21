@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' hide Category;
 import 'package:finance_app/models/models.dart';
 import 'package:finance_app/services/direct_expense_service.dart';
 import 'package:finance_app/services/mysql_service.dart';
+import 'package:finance_app/utils/statement_period.dart';
 
 class ActiveAccountsResult {
   const ActiveAccountsResult({
@@ -29,6 +30,7 @@ class MonthlyPieChartData {
   final List<MonthlyPieChartCategory> investments;
 }
 
+
 class MonthlyPieChartCategory {
   const MonthlyPieChartCategory({
     required this.name,
@@ -41,7 +43,485 @@ class MonthlyPieChartCategory {
   final Map<String, double> subcategories;
 }
 
+class CreditCardAllTimeTotals {
+  const CreditCardAllTimeTotals({required this.charges, required this.income});
+  final double charges;
+  final double income;
+}
+
+class CardRewardTransaction {
+  const CardRewardTransaction({
+    required this.id,
+    required this.date,
+    required this.description,
+    required this.amount,
+    required this.charges,
+    required this.rewards,
+    required this.calculatedRewards,
+    required this.hasRewardRows,
+  });
+
+  final String id;
+  final String date;
+  final String description;
+  final double amount;
+  final double charges;
+  final double rewards;
+  final double calculatedRewards;
+  final bool hasRewardRows;
+
+  double get total => amount + charges;
+  bool get rewardsChanged =>
+      hasRewardRows && (calculatedRewards - rewards).abs() > 0.001;
+}
+
+/// Reward points one transaction earned against one cap.
+class CapRewardEntry {
+  const CapRewardEntry({
+    required this.capId,
+    required this.transactionId,
+    required this.date,
+    required this.amount,
+    required this.rewards,
+  });
+
+  final String capId;
+  final String transactionId;
+
+  /// IST calendar date, 'yyyy-MM-dd'.
+  final String date;
+  final double amount;
+  final double rewards;
+}
+
+class CreditCardDetailData {
+  const CreditCardDetailData({
+    required this.caps,
+    required this.redemptionMethods,
+    required this.totalCharges,
+    required this.totalIncome,
+    this.hasStatementCaps = true,
+  });
+
+  final List<CreditCardCap> caps;
+  final List<RewardRedemptionMethod> redemptionMethods;
+  final double totalCharges;
+  final double totalIncome;
+  final bool hasStatementCaps;
+}
+
 class DirectSqlService {
+  static RewardRedemptionMethod _readRedemptionMethod(
+      Map<String, dynamic> row) {
+    int integer(String column) {
+      final value = int.tryParse(row[column].toString());
+      if (value == null) {
+        throw StateError('Invalid $column in redemption settings.');
+      }
+      return value;
+    }
+
+    final name = row['REDEMPTION_NAME'];
+    if (name is! String || name.trim().isEmpty) {
+      throw StateError('Invalid redemption name.');
+    }
+    return RewardRedemptionMethod(
+      id: row['ID'].toString(),
+      name: name,
+      valuePerPoint: integer('VALUE_PER_POINT'),
+      charges: integer('CHARGES'),
+      maxPercentage: integer('MAX_REDEMPTION_PERCENTAGE'),
+    );
+  }
+
+  static Future<double> getAvailableCreditCardRewardPoints(
+      String creditCardId) async {
+    final id = int.tryParse(creditCardId);
+    if (id == null || id <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT CURRENT_REWARD_POINTS FROM CreditCardDetails
+WHERE CREDIT_CARD_ID = :creditCardId
+''', {'creditCardId': id});
+    final rows = result['rows'] as List;
+    if (rows.length != 1) throw StateError('Credit card details not found.');
+    final row = Map<String, dynamic>.from(rows.single as Map);
+    final points = double.tryParse(row['CURRENT_REWARD_POINTS'].toString());
+    if (points == null || !points.isFinite || points < 0) {
+      throw StateError('Invalid available reward points.');
+    }
+    return points;
+  }
+
+  static Future<List<RewardRedemptionMethod>> getRewardRedemptionMethods(
+      String creditCardId) async {
+    final id = int.tryParse(creditCardId);
+    if (id == null || id <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT ID, REDEMPTION_NAME, VALUE_PER_POINT, CHARGES, MAX_REDEMPTION_PERCENTAGE
+FROM RewardRedemption WHERE CREDIT_CARD_ID = :creditCardId
+ORDER BY REDEMPTION_NAME, ID
+''', {'creditCardId': id});
+    return (result['rows'] as List)
+        .map((row) =>
+            _readRedemptionMethod(Map<String, dynamic>.from(row as Map)))
+        .toList();
+  }
+
+  static Future<void> _runRedemptionTransaction(
+          Future<void> Function(SqlTransaction) action) =>
+      MySqlService().runTransaction(MySqlConfig.fromDotEnv(), action);
+
+  static Future<void> redeemCreditCardRewards({
+    required String creditCardId,
+    required RewardRedemptionMethod method,
+    required int points,
+    required DateTime date,
+    Future<void> Function(Future<void> Function(SqlTransaction))
+        runTransaction = _runRedemptionTransaction,
+  }) async {
+    final cardId = int.tryParse(creditCardId);
+    final methodId = int.tryParse(method.id);
+    if (cardId == null ||
+        cardId <= 0 ||
+        methodId == null ||
+        methodId <= 0 ||
+        points <= 0) {
+      throw ArgumentError('Invalid credit card, redemption method or points.');
+    }
+    final now = DateTime.now();
+    if (date.isAfter(now) || date.isBefore(DateTime(1900))) {
+      throw ArgumentError('Redemption date must be between 1900 and today.');
+    }
+    await runTransaction((transaction) async {
+      final cards = await transaction.read('''
+SELECT c.CURRENT_REWARD_POINTS
+FROM CreditCardDetails c INNER JOIN Accounts a ON a.ID = c.CREDIT_CARD_ID
+WHERE c.CREDIT_CARD_ID = :cardId AND a.ACCOUNT_TYPE = 2 AND a.IS_ACTIVE = 1
+FOR UPDATE
+''', {'cardId': cardId});
+      if (cards.length != 1) {
+        throw StateError('Active credit card details not found.');
+      }
+      final available =
+          int.tryParse(cards.single['CURRENT_REWARD_POINTS'].toString());
+      if (available == null || available < 0) {
+        throw StateError('Invalid available reward points.');
+      }
+      final methods = await transaction.read('''
+SELECT ID, REDEMPTION_NAME, VALUE_PER_POINT, CHARGES, MAX_REDEMPTION_PERCENTAGE
+FROM RewardRedemption WHERE ID = :methodId AND CREDIT_CARD_ID = :cardId
+FOR UPDATE
+''', {'methodId': methodId, 'cardId': cardId});
+      if (methods.length != 1) {
+        throw StateError('Redemption method not found for this card.');
+      }
+      final current = _readRedemptionMethod(methods.single);
+      if (!current.isStatementRedemption) {
+        throw StateError(
+            'Only Statement credit redemption is supported currently.');
+      }
+      if (current.name != method.name ||
+          current.valuePerPoint != method.valuePerPoint ||
+          current.charges != method.charges ||
+          current.maxPercentage != method.maxPercentage) {
+        throw StateError(
+            'Redemption settings changed. Reload the card and try again.');
+      }
+      if (current.valuePerPoint <= 0 ||
+          current.charges < 0 ||
+          current.maxPercentage < 0 ||
+          current.maxPercentage > 100) {
+        throw StateError(
+            'Invalid redemption settings. Update Reward Redemption Setup.');
+      }
+      final maximum = available * current.maxPercentage ~/ 100;
+      if (points > available || points > maximum) {
+        throw StateError(
+            'You can redeem at most $maximum points from the current balance.');
+      }
+      final value = BigInt.from(points) * BigInt.from(current.valuePerPoint);
+      if (value > BigInt.from(99999999) || current.charges > 99999999) {
+        throw StateError(
+            'Redemption amount exceeds the transaction amount limit.');
+      }
+      Future<int> categoryId(String name, int type) async {
+        final rows = await transaction.read('''
+SELECT ID FROM Category
+WHERE LOWER(TRIM(CATEGORY_NAME)) = :name AND CATEGORY_TYPE = :type
+''', {'name': name, 'type': type});
+        if (rows.length != 1) {
+          throw StateError(
+              'Exactly one $name category of type $type is required.');
+        }
+        return int.parse(rows.single['ID'].toString());
+      }
+
+      const incomeCategory = 114;
+      const incomeSubCategory = 161;
+      final incomeCategories = await transaction.read('''
+SELECT c.ID
+FROM Category c INNER JOIN SubCategory s ON s.CATEGORY_ID = c.ID
+WHERE c.ID = :categoryId AND c.CATEGORY_TYPE = 2 AND s.ID = :subCategoryId
+''', {'categoryId': incomeCategory, 'subCategoryId': incomeSubCategory});
+      if (incomeCategories.length != 1) {
+        throw StateError(
+            'Income category 114 must exist and contain subcategory 161.');
+      }
+      final chargesCategory =
+          current.charges > 0 ? await categoryId('charges', 1) : null;
+      final note =
+          'Reward redemption #${current.id}: ${current.name}; $points points; '
+          'value per point ${current.valuePerPoint}';
+      await transaction.write('''
+INSERT INTO Transactions
+(AMOUNT, TRANSCATION_TYPE, CATEGORY_ID, SUB_CATEGORY_ID, FROM_ACCOUNT_ID, TO_ACCOUNT_ID, NOTES, DATE)
+VALUES (:amount, 2, :categoryId, :subCategoryId, NULL, :cardId, :notes, :date)
+''', {
+        'amount': value.toInt(),
+        'categoryId': incomeCategory,
+        'subCategoryId': incomeSubCategory,
+        'cardId': cardId,
+        'notes': note,
+        'date': date.millisecondsSinceEpoch
+      });
+      if (chargesCategory != null) {
+        await transaction.write('''
+INSERT INTO Transactions
+(AMOUNT, TRANSCATION_TYPE, CATEGORY_ID, FROM_ACCOUNT_ID, TO_ACCOUNT_ID, NOTES, DATE)
+VALUES (:amount, 1, :categoryId, :cardId, NULL, :notes, :date)
+''', {
+          'amount': current.charges,
+          'categoryId': chargesCategory,
+          'cardId': cardId,
+          'notes': 'Charges - $note',
+          'date': date.millisecondsSinceEpoch
+        });
+      }
+      await transaction.write('''
+UPDATE CreditCardDetails SET CURRENT_REWARD_POINTS = CURRENT_REWARD_POINTS - :points
+WHERE CREDIT_CARD_ID = :cardId
+''', {'points': points, 'cardId': cardId});
+    });
+  }
+
+  static Future<CreditCardAllTimeTotals> getAllCreditCardTotals() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT
+  COALESCE(SUM(CASE WHEN t.TRANSCATION_TYPE = 1
+    AND LOWER(TRIM(c.CATEGORY_NAME)) = 'charges'
+    THEN t.AMOUNT ELSE 0 END), 0) AS total_charges,
+  COALESCE(SUM(CASE WHEN t.TRANSCATION_TYPE = 2
+    THEN t.AMOUNT ELSE 0 END), 0) AS total_income
+FROM Transactions t
+INNER JOIN Accounts a ON a.ID = CASE
+  WHEN t.TRANSCATION_TYPE = 1 THEN t.FROM_ACCOUNT_ID
+  WHEN t.TRANSCATION_TYPE = 2 THEN t.TO_ACCOUNT_ID END
+LEFT JOIN Category c ON c.ID = t.CATEGORY_ID
+WHERE a.ACCOUNT_TYPE = 2
+''');
+    final row =
+        Map<String, dynamic>.from((result['rows'] as List).single as Map);
+    return CreditCardAllTimeTotals(
+      charges: _toDouble(row['total_charges']),
+      income: _toDouble(row['total_income']),
+    );
+  }
+
+  static const _cardChargesFilter =
+      "t.TRANSCATION_TYPE = 1 AND t.FROM_ACCOUNT_ID = :creditCardId "
+      "AND LOWER(TRIM(c.CATEGORY_NAME)) = 'charges'";
+  static const _cardIncomeFilter =
+      't.TRANSCATION_TYPE = 2 AND t.TO_ACCOUNT_ID = :creditCardId';
+
+  static Future<List<TransactionModel>> getCreditCardTotalTransactions(
+    String creditCardId,
+  ) async {
+    final id = int.tryParse(creditCardId);
+    if (id == null || id <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT t.ID, t.AMOUNT, t.NOTES, t.TRANSCATION_TYPE,
+       t.FROM_ACCOUNT_ID, t.TO_ACCOUNT_ID, c.CATEGORY_NAME,
+       DATE_FORMAT(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000),
+         INTERVAL 330 MINUTE), '%Y-%m-%d') AS transaction_date
+FROM Transactions t
+LEFT JOIN Category c ON c.ID = t.CATEGORY_ID
+WHERE ($_cardChargesFilter) OR ($_cardIncomeFilter)
+ORDER BY t.DATE DESC, t.ID DESC
+''', {'creditCardId': id});
+    return (result['rows'] as List).map((row) {
+      final data = Map<String, dynamic>.from(row as Map);
+      return TransactionModel(
+        id: data['ID'].toString(),
+        date: data['transaction_date'] as String,
+        description: data['NOTES']?.toString() ?? '',
+        amount: _toDouble(data['AMOUNT']),
+        type: _toDouble(data['TRANSCATION_TYPE']) == 1 ? 'expense' : 'income',
+        category: data['CATEGORY_NAME'] as String?,
+        fromAccountId: data['FROM_ACCOUNT_ID']?.toString(),
+        toAccountId: data['TO_ACCOUNT_ID']?.toString(),
+      );
+    }).toList();
+  }
+
+  static Future<List<CreditCardAccount>> getCreditCardOverviewAccounts() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT a.ID, a.ACCOUNT_NAME, a.CURRENT_BALANCE, a.IS_ACTIVE, a.IMG,
+       ccd.TOTAL_LIMIT, ccd.CURRENT_REWARD_POINTS
+FROM Accounts a
+LEFT JOIN CreditCardDetails ccd ON ccd.CREDIT_CARD_ID = a.ID
+WHERE a.ACCOUNT_TYPE = 2
+ORDER BY a.IS_ACTIVE DESC, a.ACCOUNT_NAME, a.ID
+''');
+    return (result['rows'] as List).map((row) {
+      final data = Map<String, dynamic>.from(row as Map);
+      final used = _toDouble(data['CURRENT_BALANCE']).abs();
+      final limit = _toDouble(data['TOTAL_LIMIT']);
+      return CreditCardAccount(
+        id: data['ID'].toString(),
+        name: data['ACCOUNT_NAME'] as String,
+        usedAmount: used,
+        totalLimit: limit,
+        availableCredit: (limit - used).clamp(0, double.infinity).toDouble(),
+        rewardPoints: _toDouble(data['CURRENT_REWARD_POINTS']),
+        isActive: _toDouble(data['IS_ACTIVE']) == 1,
+        logo: data['IMG'] as String?,
+      );
+    }).toList();
+  }
+
+  static Future<CreditCardDetailData> getCreditCardDetails(
+    String creditCardId,
+  ) async {
+    final id = int.tryParse(creditCardId);
+    if (id == null || id <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final params = {'creditCardId': id};
+    final totalsResult = await service.executeReadQuery('''
+SELECT
+  COALESCE(SUM(CASE
+    WHEN $_cardChargesFilter
+    THEN t.AMOUNT ELSE 0 END), 0) AS total_charges,
+  COALESCE(SUM(CASE
+    WHEN $_cardIncomeFilter
+    THEN t.AMOUNT ELSE 0 END), 0) AS total_income
+FROM Transactions t
+LEFT JOIN Category c ON c.ID = t.CATEGORY_ID
+WHERE t.FROM_ACCOUNT_ID = :creditCardId OR t.TO_ACCOUNT_ID = :creditCardId
+''', params);
+    final totals = Map<String, dynamic>.from(
+      (totalsResult['rows'] as List).single as Map,
+    );
+    // Read configured caps directly so closed cards and cards without a
+    // billing date still show all of their cap settings.
+    final capResult = await service.executeReadQuery('''
+SELECT ID, CREDIT_CARD_ID, CAP_NAME, CAP_TOTAL_AMOUNT, CAP_PERCENTAGE,
+       REWARD_PER_AMOUNT, IS_BASE_REWARD_CAP
+FROM CreditCardCapDetails
+WHERE CREDIT_CARD_ID = :creditCardId
+ORDER BY CAP_NAME, ID
+''', params);
+    final caps = (capResult['rows'] as List).map((row) {
+      final cap = Map<String, dynamic>.from(row as Map);
+      return CreditCardCap(
+        id: cap['ID'].toString(),
+        creditCardId: cap['CREDIT_CARD_ID'].toString(),
+        capName: cap['CAP_NAME'] as String,
+        capTotalAmount: _toDouble(cap['CAP_TOTAL_AMOUNT']),
+        capPercentage: _toDouble(cap['CAP_PERCENTAGE']),
+        rewardPerAmount: _toDouble(cap['REWARD_PER_AMOUNT']),
+        isBaseRewardCap: _toDouble(cap['IS_BASE_REWARD_CAP']) == 1,
+      );
+    }).toList();
+    final methodsResult = await service.executeReadQuery('''
+SELECT ID, REDEMPTION_NAME, VALUE_PER_POINT, CHARGES, MAX_REDEMPTION_PERCENTAGE
+FROM RewardRedemption
+WHERE CREDIT_CARD_ID = :creditCardId
+ORDER BY REDEMPTION_NAME, ID
+''', params);
+    final methods = (methodsResult['rows'] as List)
+        .map((row) => RewardRedemptionMethod.fromJson(
+              Map<String, dynamic>.from(row as Map),
+            ))
+        .toList();
+    final statementCaps = await getAllCreditCardCaps(
+      creditCardId: creditCardId,
+      throwOnError: true,
+    );
+    final statementCapsById = {for (final cap in statementCaps) cap.id: cap};
+    return CreditCardDetailData(
+      caps: caps.map((cap) => statementCapsById[cap.id] ?? cap).toList(),
+      hasStatementCaps: statementCaps.isNotEmpty,
+      redemptionMethods: methods,
+      totalCharges: _toDouble(totals['total_charges']),
+      totalIncome: _toDouble(totals['total_income']),
+    );
+  }
+
+  static Future<void> createRewardRedemption({
+    required String creditCardId,
+    required String redemptionName,
+    required int valuePerPoint,
+    required int charges,
+    required int maxRedemptionPercentage,
+  }) async {
+    final id = int.tryParse(creditCardId);
+    if (id == null || id <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    final name = redemptionName.trim();
+    if (name.isEmpty || name.runes.length > 255) {
+      throw ArgumentError('Redemption name must contain 1-255 characters');
+    }
+    if (valuePerPoint < 0 || valuePerPoint > 2147483647) {
+      throw ArgumentError('Value per point must be between 0 and 2147483647');
+    }
+    if (charges < 0 || charges > 2147483647) {
+      throw ArgumentError('Charges must be between 0 and 2147483647');
+    }
+    if (maxRedemptionPercentage < 0 || maxRedemptionPercentage > 100) {
+      throw ArgumentError(
+          'Maximum redemption percentage must be between 0 and 100');
+    }
+
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    await service.executeWriteQuery('''
+INSERT INTO RewardRedemption (
+  CREDIT_CARD_ID, REDEMPTION_NAME, VALUE_PER_POINT,
+  CHARGES, MAX_REDEMPTION_PERCENTAGE
+)
+VALUES (
+  :creditCardId, :redemptionName, :valuePerPoint,
+  :charges, :maxRedemptionPercentage
+)
+''', {
+      'creditCardId': id,
+      'redemptionName': name,
+      'valuePerPoint': valuePerPoint,
+      'charges': charges,
+      'maxRedemptionPercentage': maxRedemptionPercentage,
+    });
+  }
+
   static int _mapAccountType(String accountType) {
     switch (accountType.trim().toLowerCase()) {
       case 'bank':
@@ -104,6 +584,21 @@ class DirectSqlService {
     final extraRewards =
         totalRewards > baseRewards ? totalRewards - baseRewards : 0.0;
     return (baseRewards: baseRewards, extraRewards: extraRewards);
+  }
+
+  static Future<double> _linkedChargesForTransaction(
+    MySqlService service,
+    String transactionId,
+  ) async {
+    final id = int.tryParse(transactionId);
+    if (id == null) return 0;
+    final result = await service.executeReadQuery(
+      "SELECT COALESCE(SUM(AMOUNT), 0) AS total FROM Transactions "
+      "WHERE NOTES = 'Charges for $id'",
+    );
+    final rows = result['rows'] as List? ?? const <dynamic>[];
+    if (rows.isEmpty) return 0;
+    return _toDouble(Map<String, dynamic>.from(rows.first as Map)['total']);
   }
 
   static Future<String> _resolveRewardsNameForTransaction({
@@ -529,7 +1024,7 @@ VALUES (
     await service.executeWriteQuery(sql, params);
   }
 
-    static Future<void> createCreditCardCap({
+  static Future<void> createCreditCardCap({
     required String creditCardId,
     required String capName,
     required double capTotalAmount,
@@ -787,7 +1282,8 @@ VALUES (
     await service.executeWriteQuery('START TRANSACTION');
     try {
       await service.executeWriteQuery(sql, params);
-      final transactionId = await DirectExpenseService.readLastInsertId(service);
+      final transactionId =
+          await DirectExpenseService.readLastInsertId(service);
       await _syncCreditCardRewards(
         service: service,
         transactionId: transactionId,
@@ -865,7 +1361,8 @@ VALUES (
     await service.executeWriteQuery('START TRANSACTION');
     try {
       await service.executeWriteQuery(sql, params);
-      final transactionId = await DirectExpenseService.readLastInsertId(service);
+      final transactionId =
+          await DirectExpenseService.readLastInsertId(service);
       await _syncCreditCardRewards(
         service: service,
         transactionId: transactionId,
@@ -1846,7 +2343,7 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
               .map((row) => Map<String, dynamic>.from(row as Map))
               .toList();
           final breakdown = calculateRewardBreakdown(
-            amount: amount,
+            amount: amount + await _linkedChargesForTransaction(service, transactionId),
             totalRewards: rewards,
             baseCaps: baseCaps,
           );
@@ -2089,7 +2586,7 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
               .map((row) => Map<String, dynamic>.from(row as Map))
               .toList();
           final breakdown = calculateRewardBreakdown(
-            amount: amount,
+            amount: amount + await _linkedChargesForTransaction(service, transactionId),
             totalRewards: rewards,
             baseCaps: baseCaps,
           );
@@ -2595,49 +3092,249 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
     }
   }
 
+  /// All-time points, using the same per-cap deduplication as the card overview.
+  static Future<double> getCreditCardTotalRewardPoints(
+    String creditCardId,
+  ) async {
+    final id = int.tryParse(creditCardId);
+    if (id == null || id <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+      SELECT COALESCE(SUM(rewards.REWARDS), 0) AS total_rewards
+      FROM (
+        SELECT cct.CAP_ID, cct.TRANSACTION_ID, MAX(cct.REWARDS) AS REWARDS
+        FROM CreditCardTransactions cct
+        INNER JOIN CreditCardCapDetails cap ON cap.ID = cct.CAP_ID
+        WHERE cap.CREDIT_CARD_ID = :creditCardId
+        GROUP BY cct.CAP_ID, cct.TRANSACTION_ID
+      ) rewards
+    ''', {'creditCardId': id});
+    final rows = result['rows'] as List;
+    final row = Map<String, dynamic>.from(rows.single as Map);
+    final points = double.tryParse(row['total_rewards'].toString());
+    if (points == null || !points.isFinite) {
+      throw StateError('Invalid total reward points returned by the database');
+    }
+    return points;
+  }
+
+  /// Card transactions with linked charges, stored rewards and the rewards
+  /// recomputed from (amount + charges). Pass [transactionIds] to fetch only those.
+  static Future<List<CardRewardTransaction>> getCreditCardRewardTransactions(
+    String creditCardId, {
+    List<String>? transactionIds,
+  }) async {
+    final id = int.tryParse(creditCardId);
+    if (id == null || id <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    var idFilter = '';
+    if (transactionIds != null) {
+      if (transactionIds.isEmpty) return const [];
+      final parsed = transactionIds.map((value) {
+        final txId = int.tryParse(value);
+        if (txId == null || txId <= 0) {
+          throw ArgumentError('Invalid transaction id: $value');
+        }
+        return txId;
+      });
+      idFilter = 'AND t.ID IN (${parsed.join(',')})';
+    }
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT t.ID, t.AMOUNT, t.NOTES,
+       DATE_FORMAT(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000),
+         INTERVAL 330 MINUTE), '%Y-%m-%d') AS transaction_date,
+       (SELECT COALESCE(SUM(ch.AMOUNT), 0) FROM Transactions ch
+         WHERE ch.NOTES = CONCAT('Charges for ', t.ID)) AS charges
+FROM Transactions t
+LEFT JOIN Category c ON c.ID = t.CATEGORY_ID
+WHERE t.FROM_ACCOUNT_ID = :creditCardId
+  AND t.TRANSCATION_TYPE <> 2
+  AND (t.NOTES IS NULL OR t.NOTES NOT LIKE 'Charges for %')
+  AND (c.CATEGORY_NAME IS NULL OR LOWER(TRIM(c.CATEGORY_NAME)) <> 'charges')
+  $idFilter
+ORDER BY t.DATE DESC, t.ID DESC
+''', {'creditCardId': id});
+
+    final capResult = await service.executeReadQuery('''
+SELECT cct.TRANSACTION_ID, cct.CAP_ID, MAX(cct.REWARDS) AS REWARDS,
+       MAX(cap.CAP_PERCENTAGE) AS CAP_PERCENTAGE,
+       MAX(cap.REWARD_PER_AMOUNT) AS REWARD_PER_AMOUNT
+FROM CreditCardTransactions cct
+INNER JOIN CreditCardCapDetails cap ON cap.ID = cct.CAP_ID
+INNER JOIN Transactions t ON t.ID = cct.TRANSACTION_ID
+WHERE t.FROM_ACCOUNT_ID = :creditCardId
+  $idFilter
+GROUP BY cct.TRANSACTION_ID, cct.CAP_ID
+''', {'creditCardId': id});
+    final capsByTransaction = <String, List<Map<String, dynamic>>>{};
+    for (final row in capResult['rows'] as List? ?? const <dynamic>[]) {
+      final data = Map<String, dynamic>.from(row as Map);
+      capsByTransaction
+          .putIfAbsent(data['TRANSACTION_ID'].toString(), () => [])
+          .add(data);
+    }
+
+    return (result['rows'] as List? ?? const <dynamic>[]).map((row) {
+      final data = Map<String, dynamic>.from(row as Map);
+      final txId = data['ID'].toString();
+      final amount = _toDouble(data['AMOUNT']);
+      final charges = _toDouble(data['charges']);
+      final caps = capsByTransaction[txId] ?? const [];
+      var stored = 0.0;
+      var calculated = 0.0;
+      for (final cap in caps) {
+        stored += _toDouble(cap['REWARDS']);
+        calculated += DirectExpenseService.calculateRewardPoints(
+          amount: amount + charges,
+          capPercentage: _toDouble(cap['CAP_PERCENTAGE']),
+          rewardPerAmount: _toDouble(cap['REWARD_PER_AMOUNT']),
+        );
+      }
+      return CardRewardTransaction(
+        id: txId,
+        date: data['transaction_date']?.toString() ?? '',
+        description: data['NOTES']?.toString() ?? '',
+        amount: amount,
+        charges: charges,
+        rewards: stored,
+        calculatedRewards: calculated,
+        hasRewardRows: caps.isNotEmpty,
+      );
+    }).toList();
+  }
+
+  /// Recomputes REWARDS for each cap row as
+  /// floor((amount + charges) / REWARD_PER_AMOUNT) * CAP_PERCENTAGE.
+  /// Transactions without a cap row are skipped because no cap can be inferred.
+  static Future<({int updated, int skipped})> recalculateCreditCardRewards({
+    required String creditCardId,
+    required List<String> transactionIds,
+  }) async {
+    final cardId = int.tryParse(creditCardId);
+    if (cardId == null || cardId <= 0) {
+      throw ArgumentError('Invalid creditCardId: $creditCardId');
+    }
+    final ids = transactionIds.map((id) {
+      final parsed = int.tryParse(id);
+      if (parsed == null || parsed <= 0) {
+        throw ArgumentError('Invalid transaction id: $id');
+      }
+      return parsed;
+    }).toList();
+
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    var updated = 0;
+    var skipped = 0;
+    await service.executeWriteQuery('START TRANSACTION');
+    try {
+      for (final id in ids) {
+        final txResult = await service.executeReadQuery('''
+SELECT t.AMOUNT,
+       (SELECT COALESCE(SUM(ch.AMOUNT), 0) FROM Transactions ch
+         WHERE ch.NOTES = CONCAT('Charges for ', t.ID)) AS charges
+FROM Transactions t
+WHERE t.ID = :id AND t.FROM_ACCOUNT_ID = :cardId
+''', {'id': id, 'cardId': cardId});
+        final txRows = txResult['rows'] as List? ?? const <dynamic>[];
+        if (txRows.isEmpty) {
+          skipped++;
+          continue;
+        }
+        final tx = Map<String, dynamic>.from(txRows.first as Map);
+        final total = _toDouble(tx['AMOUNT']) + _toDouble(tx['charges']);
+
+        final capResult = await service.executeReadQuery('''
+SELECT DISTINCT cct.CAP_ID, cap.CAP_PERCENTAGE, cap.REWARD_PER_AMOUNT
+FROM CreditCardTransactions cct
+INNER JOIN CreditCardCapDetails cap ON cap.ID = cct.CAP_ID
+WHERE cct.TRANSACTION_ID = :id
+''', {'id': id});
+        final capRows = capResult['rows'] as List? ?? const <dynamic>[];
+        if (capRows.isEmpty) {
+          skipped++;
+          continue;
+        }
+        for (final capRow in capRows) {
+          final cap = Map<String, dynamic>.from(capRow as Map);
+          final rewards = DirectExpenseService.calculateRewardPoints(
+            amount: total,
+            capPercentage: _toDouble(cap['CAP_PERCENTAGE']),
+            rewardPerAmount: _toDouble(cap['REWARD_PER_AMOUNT']),
+          );
+          await service.executeWriteQuery('''
+UPDATE CreditCardTransactions SET REWARDS = :rewards
+WHERE TRANSACTION_ID = :id AND CAP_ID = :capId
+''', {'rewards': rewards, 'id': id, 'capId': _toDouble(cap['CAP_ID']).toInt()});
+        }
+        updated++;
+      }
+      await service.executeWriteQuery('COMMIT');
+    } catch (_) {
+      await service.executeWriteQuery('ROLLBACK');
+      rethrow;
+    }
+    return (updated: updated, skipped: skipped);
+  }
+
+  /// SELECT rows (CREDIT_CARD_ID, cycle_start, cycle_end) with each card's
+  /// statement containing [date], from [StatementPeriod]. Cards without a
+  /// valid bill generation day are left out.
+  static Future<String> _billingCyclesSql(
+    MySqlService service,
+    DateTime date,
+    String? creditCardId,
+  ) async {
+    var cardFilter = '';
+    if (creditCardId != null && creditCardId.isNotEmpty) {
+      cardFilter = ' AND CREDIT_CARD_ID = ${int.tryParse(creditCardId) ?? 0}';
+    }
+    final result = await service.executeReadQuery(
+      'SELECT CREDIT_CARD_ID, BILL_GENERATION_DATE FROM CreditCardDetails '
+      'WHERE BILL_GENERATION_DATE IS NOT NULL$cardFilter',
+    );
+    final cycles = <String>[];
+    for (final row in result['rows'] as List? ?? const <dynamic>[]) {
+      final map = Map<String, dynamic>.from(row as Map);
+      final cardId = int.tryParse(map['CREDIT_CARD_ID']?.toString() ?? '');
+      final billDay =
+          int.tryParse(map['BILL_GENERATION_DATE']?.toString() ?? '');
+      if (cardId == null || billDay == null || billDay < 1 || billDay > 31) {
+        continue;
+      }
+      final statement = StatementPeriod.forDate(date, billDay);
+      cycles.add('SELECT $cardId AS CREDIT_CARD_ID, '
+          "DATE('${statement.sqlStartInclusive}') AS cycle_start, "
+          "DATE('${statement.sqlEndExclusive}') AS cycle_end");
+    }
+    if (cycles.isEmpty) {
+      return 'SELECT NULL AS CREDIT_CARD_ID, NULL AS cycle_start, '
+          'NULL AS cycle_end FROM DUAL WHERE 1 = 0';
+    }
+    return cycles.join(' UNION ALL ');
+  }
+
   /// Fetch all credit card caps from MySQL database
   /// Returns List of CreditCardCap objects
   static Future<List<CreditCardCap>> getAllCreditCardCaps({
     String? creditCardId,
     DateTime? referenceDate,
+    bool throwOnError = false,
   }) async {
     final cycleDate = referenceDate ?? DateTime.now();
-    final cycleDateSql = '${cycleDate.year.toString().padLeft(4, '0')}-'
-        '${cycleDate.month.toString().padLeft(2, '0')}-'
-        '${cycleDate.day.toString().padLeft(2, '0')}';
+    // Filled in after connecting: one row per card with its statement
+    // window from StatementPeriod (half-open: >= cycle_start, < cycle_end).
+    const billingCyclesPlaceholder = '__BILLING_CYCLES__';
     String sql = '''
         WITH billing_cycles AS (
-          SELECT
-            CREDIT_CARD_ID,
-            CASE
-              WHEN DAY(DATE('$cycleDateSql')) <= BILL_GENERATION_DATE THEN
-                CASE
-                  WHEN MONTH(DATE('$cycleDateSql')) = 2
-                    AND DAY(LAST_DAY(DATE('$cycleDateSql'))) = 28
-                    AND BILL_GENERATION_DATE = 28
-                    THEN DATE_FORMAT(DATE('$cycleDateSql'), '%Y-%m-01')
-                  ELSE DATE_ADD(
-                    DATE_SUB(DATE_FORMAT(DATE('$cycleDateSql'), '%Y-%m-01'), INTERVAL 1 MONTH),
-                    INTERVAL BILL_GENERATION_DATE DAY
-                  )
-                END
-              ELSE DATE_ADD(
-                DATE_FORMAT(DATE('$cycleDateSql'), '%Y-%m-01'),
-                INTERVAL BILL_GENERATION_DATE DAY
-              )
-            END AS cycle_start,
-            CASE
-              WHEN DAY(DATE('$cycleDateSql')) <= BILL_GENERATION_DATE THEN DATE_ADD(
-                DATE_FORMAT(DATE('$cycleDateSql'), '%Y-%m-01'),
-                INTERVAL BILL_GENERATION_DATE DAY
-              )
-              ELSE DATE_ADD(
-                DATE_ADD(DATE_FORMAT(DATE('$cycleDateSql'), '%Y-%m-01'), INTERVAL 1 MONTH),
-                INTERVAL BILL_GENERATION_DATE DAY
-              )
-            END AS cycle_end
-          FROM CreditCardDetails
-          WHERE BILL_GENERATION_DATE IS NOT NULL
+          $billingCyclesPlaceholder
         ),
         cap_transaction_rewards AS (
           SELECT
@@ -2706,6 +3403,10 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
       MySqlService service = MySqlService();
       await service.connect(config);
 
+      sql = sql.replaceFirst(
+        billingCyclesPlaceholder,
+        await _billingCyclesSql(service, cycleDate, creditCardId),
+      );
       final results = await service.executeReadQuery(sql);
       final rows = results['rows'] as List? ?? [];
 
@@ -2745,7 +3446,9 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
             cardCurrentSpend: cardCurrentSpend,
             remainingAmount: remainingAmount,
             totalRewards: totalRewards,
-            rewardPerAmount: rewardPerAmount > 0 ? rewardPerAmount : 100,
+            rewardPerAmount: rewardPerAmount > 0
+                ? rewardPerAmount
+                : DirectExpenseService.defaultRewardPerAmount,
             isBaseRewardCap: isBaseRewardCap,
           ),
         );
@@ -2757,7 +3460,77 @@ WHERE INVESTMENT_ACCOUNT_ID = :investmentAccountId
       return creditCardCaps;
     } catch (e) {
       debugPrint('[DirectSqlService] Error fetching credit card caps: $e');
+      if (throwOnError) rethrow;
       return <CreditCardCap>[];
+    }
+  }
+
+  /// The card's reward caps (configuration only, usage fields zero) and every
+  /// per-cap reward row of its transactions, so callers can total cap usage
+  /// over any period (calendar month or billing statement).
+  static Future<({List<CreditCardCap> caps, List<CapRewardEntry> entries})>
+      getCreditCardCapRewardEntries(String creditCardId) async {
+    final cardId = int.tryParse(creditCardId) ?? 0;
+    final service = MySqlService();
+    try {
+      await service.connect(MySqlConfig.fromDotEnv());
+      final capResult = await service.executeReadQuery('''
+        SELECT ID, CREDIT_CARD_ID, CAP_NAME, CAP_TOTAL_AMOUNT, CAP_PERCENTAGE,
+               REWARD_PER_AMOUNT, IS_BASE_REWARD_CAP
+        FROM CreditCardCapDetails
+        WHERE CREDIT_CARD_ID = $cardId
+        ORDER BY CAP_NAME ASC
+      ''');
+      final entryResult = await service.executeReadQuery('''
+        SELECT cct.CAP_ID AS cap_id,
+               cct.TRANSACTION_ID AS transaction_id,
+               MAX(cct.REWARDS) AS rewards,
+               MAX(t.AMOUNT) AS amount,
+               DATE_FORMAT(DATE_ADD(FROM_UNIXTIME(MAX(t.DATE) / 1000),
+                 INTERVAL 330 MINUTE), '%Y-%m-%d') AS transaction_date
+        FROM CreditCardTransactions cct
+        INNER JOIN CreditCardCapDetails cccd ON cccd.ID = cct.CAP_ID
+        INNER JOIN Transactions t ON t.ID = cct.TRANSACTION_ID
+        WHERE cccd.CREDIT_CARD_ID = $cardId
+        GROUP BY cct.CAP_ID, cct.TRANSACTION_ID
+      ''');
+
+      final caps = <CreditCardCap>[
+        for (final row in (capResult['rows'] as List? ?? const []))
+          () {
+            final map = Map<String, dynamic>.from(row as Map);
+            final total = _toDouble(map['CAP_TOTAL_AMOUNT']);
+            final rewardPerAmount = _toDouble(map['REWARD_PER_AMOUNT']);
+            return CreditCardCap(
+              id: map['ID']?.toString() ?? '',
+              creditCardId: map['CREDIT_CARD_ID']?.toString() ?? '',
+              capName: map['CAP_NAME']?.toString() ?? '',
+              capTotalAmount: total,
+              capPercentage: _toDouble(map['CAP_PERCENTAGE']),
+              remainingAmount: total,
+              rewardPerAmount: rewardPerAmount > 0
+                ? rewardPerAmount
+                : DirectExpenseService.defaultRewardPerAmount,
+              isBaseRewardCap: _toDouble(map['IS_BASE_REWARD_CAP']) == 1,
+            );
+          }(),
+      ];
+      final entries = <CapRewardEntry>[
+        for (final row in (entryResult['rows'] as List? ?? const []))
+          () {
+            final map = Map<String, dynamic>.from(row as Map);
+            return CapRewardEntry(
+              capId: map['cap_id']?.toString() ?? '',
+              transactionId: map['transaction_id']?.toString() ?? '',
+              date: map['transaction_date']?.toString() ?? '',
+              amount: _toDouble(map['amount']),
+              rewards: _toDouble(map['rewards']),
+            );
+          }(),
+      ];
+      return (caps: caps, entries: entries);
+    } finally {
+      await service.disconnect();
     }
   }
 }

@@ -7,7 +7,10 @@ import '../services/app_data_cache.dart';
 import '../services/direct_sql_service.dart';
 
 class PayCcBillSheet extends StatefulWidget {
-  const PayCcBillSheet({super.key});
+  const PayCcBillSheet(
+      {super.key, this.embedded = false, this.onSubmittingChanged});
+  final bool embedded;
+  final ValueChanged<bool>? onSubmittingChanged;
 
   static Future<bool?> show(BuildContext context) {
     return showModalBottomSheet<bool>(
@@ -87,6 +90,7 @@ class _PayCcBillSheetState extends State<PayCcBillSheet> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
     if (!_formKey.currentState!.validate()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -98,6 +102,7 @@ class _PayCcBillSheetState extends State<PayCcBillSheet> {
     }
 
     setState(() => _submitting = true);
+    widget.onSubmittingChanged?.call(true);
     try {
       final amount = double.tryParse(_amountController.text.trim()) ?? 0;
       final dt = DateTime(
@@ -154,7 +159,10 @@ class _PayCcBillSheetState extends State<PayCcBillSheet> {
         );
       }
     } finally {
-      if (mounted) setState(() => _submitting = false);
+      if (mounted) {
+        setState(() => _submitting = false);
+        widget.onSubmittingChanged?.call(false);
+      }
     }
   }
 
@@ -162,11 +170,11 @@ class _PayCcBillSheetState extends State<PayCcBillSheet> {
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      decoration: BoxDecoration(
+        color: widget.embedded ? const Color(0xFFF5F5F8) : Colors.white,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      padding: EdgeInsets.only(bottom: bottomInset),
+      padding: EdgeInsets.only(bottom: widget.embedded ? 0 : bottomInset),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
         child: Form(
@@ -175,7 +183,7 @@ class _PayCcBillSheetState extends State<PayCcBillSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildHeader(),
+              if (!widget.embedded) _buildHeader(),
               const SizedBox(height: 4),
               Text(
                 'Transfer money from your bank account to pay off credit card bill.',
@@ -342,6 +350,12 @@ class _PayCcBillSheetState extends State<PayCcBillSheet> {
   }
 
   InputDecoration _inputDecoration({required String hint}) {
+    if (widget.embedded) {
+      return InputDecoration(
+        hintText: hint,
+        hintStyle: TextStyle(color: Colors.grey.shade400),
+      ).applyDefaults(Theme.of(context).inputDecorationTheme);
+    }
     return InputDecoration(
       hintText: hint,
       hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 15),
@@ -384,7 +398,9 @@ class _PayCcBillSheetState extends State<PayCcBillSheet> {
         ElevatedButton(
           onPressed: _submitting ? null : _submit,
           style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF3B82F6),
+            backgroundColor: widget.embedded
+                ? const Color(0xFF1E293B)
+                : const Color(0xFF3B82F6),
             disabledBackgroundColor: Colors.grey.shade300,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),

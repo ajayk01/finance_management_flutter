@@ -4,9 +4,11 @@ import '../models/models.dart';
 import '../services/app_data_cache.dart';
 import '../services/direct_sql_service.dart';
 import '../utils/currency_formatter.dart';
+import '../utils/statement_period.dart';
 import '../widgets/credit_card_cap_carousel.dart';
 import '../widgets/overview_bar_chart.dart';
 import 'add_transaction_screen.dart';
+import 'reward_point_redemption_screen.dart';
 
 // ─── Data Models ─────────────────────────────────────────────
 
@@ -25,6 +27,11 @@ class Transaction {
   final TransactionModel? model;
   final double? closingBalance;
 
+  /// Total of the "Charges for <id>" rows folded into this transaction.
+  /// [amount] already includes it; [model] stays the original base row.
+  final double charges;
+  final List<TransactionModel> chargeModels;
+
   const Transaction({
     required this.title,
     required this.subtitle,
@@ -37,6 +44,8 @@ class Transaction {
     this.account = 'Chase Bank',
     this.model,
     this.closingBalance,
+    this.charges = 0,
+    this.chargeModels = const [],
   });
 
   String get typeLabel {
@@ -434,10 +443,39 @@ class _TransactionScreenState extends State<TransactionScreen> {
     return balances;
   }
 
+  static final _chargesNotePattern = RegExp(r'^Charges for (\d+)$');
+
+  /// Charge rows (saved with the note "Charges for <baseId>") grouped by the
+  /// base transaction they belong to. Only bases present in the loaded list
+  /// are included, so a charge whose base is outside the range stays visible.
+  Map<String, List<TransactionModel>> get _chargesByBaseId {
+    final loadedIds = {for (final tx in _transactions) tx.id};
+    final result = <String, List<TransactionModel>>{};
+    for (final tx in _transactions) {
+      if (tx.type.toLowerCase() != 'expense') continue;
+      final baseId =
+          _chargesNotePattern.firstMatch(tx.description.trim())?.group(1);
+      if (baseId == null || baseId == tx.id || !loadedIds.contains(baseId)) {
+        continue;
+      }
+      result.putIfAbsent(baseId, () => []).add(tx);
+    }
+    return result;
+  }
+
   List<DayGroup> get _filteredGroups {
     final closingBalances = _closingBalanceByTransactionId;
-    // Group API transactions by day
-    var filtered = _transactions.toList();
+    final chargesByBaseId = _chargesByBaseId;
+    final mergedChargeIds = {
+      for (final charges in chargesByBaseId.values)
+        for (final charge in charges) charge.id,
+    };
+    final listOrder = {
+      for (var i = 0; i < _transactions.length; i++) _transactions[i].id: i,
+    };
+    // Group API transactions by day; charges are shown inside their base.
+    var filtered =
+        _transactions.where((t) => !mergedChargeIds.contains(t.id)).toList();
 
     // Filter by type
     if (_selectedFilter != 'All') {
@@ -470,6 +508,15 @@ class _TransactionScreenState extends State<TransactionScreen> {
       final isExpense = tx.type.toLowerCase() == 'expense';
       final isIncome = tx.type.toLowerCase() == 'income';
       final isTransfer = tx.type.toLowerCase() == 'transfer';
+      final linkedCharges =
+          chargesByBaseId[tx.id] ?? const <TransactionModel>[];
+      final chargesTotal =
+          linkedCharges.fold<double>(0, (sum, c) => sum + c.amount);
+      // The list is newest first, so the earliest row of base + charges
+      // carries the balance after the whole payment.
+      final latestId = [tx, ...linkedCharges]
+          .reduce((a, b) => listOrder[a.id]! <= listOrder[b.id]! ? a : b)
+          .id;
       dayMap[dateStr]!.add(Transaction(
         title: tx.description,
         subtitle: [
@@ -477,7 +524,7 @@ class _TransactionScreenState extends State<TransactionScreen> {
           if (tx.subCategory != null && tx.subCategory!.isNotEmpty)
             tx.subCategory!,
         ].join(' • '),
-        amount: tx.amount,
+        amount: tx.amount + chargesTotal,
         type: _mapType(tx.type),
         icon: _iconForCategory(tx.category),
         iconColor: isExpense
@@ -496,7 +543,9 @@ class _TransactionScreenState extends State<TransactionScreen> {
                     : const Color(0xFFE0F2F1),
         account: tx.accountName ?? '',
         model: tx,
-        closingBalance: closingBalances[tx.id],
+        closingBalance: closingBalances[latestId],
+        charges: chargesTotal,
+        chargeModels: linkedCharges,
       ));
     }
 
@@ -579,34 +628,26 @@ class _TransactionScreenState extends State<TransactionScreen> {
           await DirectSqlService.getCreditCardStatementInfo(card.id);
       final billGenerationDate = statementInfo.billGenerationDate;
       final now = DateTime.now();
-      // Past the bill day, today's spends belong to the cycle ending next month.
-      if (openCurrentCycle &&
-          statementMonth.year == now.year &&
-          statementMonth.month == now.month &&
-          now.day > billGenerationDate) {
-        statementMonth = DateTime(now.year, now.month + 1);
-      }
-      final statementEndDate = DateTime(
-        statementMonth.year,
-        statementMonth.month,
-        billGenerationDate,
-      );
-      final statementStartDate = DateTime(
-        statementMonth.year,
-        statementMonth.month - 1,
-        billGenerationDate + 1,
-      );
+      // Today's spends may already belong to the statement closing next month.
+      final statement = openCurrentCycle &&
+              statementMonth.year == now.year &&
+              statementMonth.month == now.month
+          ? StatementPeriod.forDate(now, billGenerationDate)
+          : StatementPeriod.closingIn(
+              statementMonth.year, statementMonth.month, billGenerationDate);
+      final statementEndDate = statement.displayEnd;
+      final statementStartDate = statement.displayStart;
       // Shared DB connection: run sequentially to avoid queue timeouts.
       final transactions = await DirectSqlService.getAllTransactions(
-        DateFormat('MMM').format(statementMonth).toLowerCase(),
-        statementMonth.year.toString(),
+        DateFormat('MMM').format(statement.closingMonth).toLowerCase(),
+        statement.closingMonth.year.toString(),
         accountId: card.id,
-        fromDate: statementStartDate,
-        toDateExclusive: statementEndDate.add(const Duration(days: 1)),
+        fromDate: statement.startInclusive,
+        toDateExclusive: statement.endExclusive,
       );
       final statementCaps = await DirectSqlService.getAllCreditCardCaps(
         creditCardId: card.id,
-        referenceDate: statementEndDate,
+        referenceDate: statement.startInclusive,
       );
       if (!mounted || loadSeq != _loadSeq) return;
       setState(() {
@@ -1280,6 +1321,14 @@ class _TransactionScreenState extends State<TransactionScreen> {
                   onSelected: (value) {
                     if (value == 'statement') {
                       _selectStatementMonth(card);
+                    } else if (value == 'redemption') {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => RewardPointRedemptionScreen(
+                            initialCreditCardId: card.id,
+                          ),
+                        ),
+                      );
                     }
                   },
                   itemBuilder: (_) => const [
@@ -1290,6 +1339,16 @@ class _TransactionScreenState extends State<TransactionScreen> {
                           Icon(Icons.receipt_long_outlined, size: 18),
                           SizedBox(width: 8),
                           Text('Select Statement Month'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'redemption',
+                      child: Row(
+                        children: [
+                          Icon(Icons.redeem_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('Reward Point Redemption'),
                         ],
                       ),
                     ),
@@ -1641,7 +1700,9 @@ class _TransactionScreenState extends State<TransactionScreen> {
     }
 
     return InkWell(
-      onTap: t.model == null ? null : () => _showTransactionDetails(t.model!),
+      onTap: t.model == null
+          ? null
+          : () => _showTransactionDetails(t.model!, charges: t.charges),
       borderRadius: BorderRadius.circular(8),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 10),
@@ -1692,6 +1753,17 @@ class _TransactionScreenState extends State<TransactionScreen> {
                       color: Colors.grey.shade500,
                     ),
                   ),
+                  if (t.charges > 0) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'Incl. ${formatINR(t.charges)} charges',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFF59E0B),
+                      ),
+                    ),
+                  ],
                   if ((t.model?.rewards ?? 0) > 0) ...[
                     const SizedBox(height: 2),
                     Text(
@@ -1800,7 +1872,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
                       _copyTransaction(t.model!);
                       break;
                     case 'delete':
-                      _deleteTransaction(t.model!);
+                      _deleteTransaction(t.model!,
+                          linkedCharges: t.chargeModels);
                       break;
                   }
                 },
@@ -1811,7 +1884,8 @@ class _TransactionScreenState extends State<TransactionScreen> {
     );
   }
 
-  Future<void> _showTransactionDetails(TransactionModel tx) async {
+  Future<void> _showTransactionDetails(TransactionModel tx,
+      {double charges = 0}) async {
     String? mccDetails;
     if (tx.mccCodeId?.isNotEmpty ?? false) {
       try {
@@ -1871,7 +1945,13 @@ class _TransactionScreenState extends State<TransactionScreen> {
                 style: TextStyle(fontSize: 13, color: Colors.grey.shade500),
               ),
               const SizedBox(height: 20),
-              _buildTransactionDetailRow('Amount', formatINR(tx.amount.abs())),
+              _buildTransactionDetailRow(
+                  'Amount', formatINR((tx.amount + charges).abs())),
+              if (charges > 0) ...[
+                _buildTransactionDetailRow(
+                    'Base amount', formatINR(tx.amount.abs())),
+                _buildTransactionDetailRow('Charges', formatINR(charges)),
+              ],
               _buildTransactionDetailRow('Type', tx.type),
               _buildTransactionDetailRow(
                   'Category', tx.category ?? 'Uncategorized'),
@@ -1958,12 +2038,20 @@ class _TransactionScreenState extends State<TransactionScreen> {
     );
   }
 
-  Future<void> _deleteTransaction(TransactionModel tx) async {
+  Future<void> _deleteTransaction(
+    TransactionModel tx, {
+    List<TransactionModel> linkedCharges = const [],
+  }) async {
+    final chargesTotal =
+        linkedCharges.fold<double>(0, (sum, c) => sum + c.amount);
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Transaction'),
-        content: Text('Delete "${tx.description}"?'),
+        content: Text(linkedCharges.isEmpty
+            ? 'Delete "${tx.description}"?'
+            : 'Delete "${tx.description}" and its '
+                '${formatINR(chargesTotal)} charges?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -1981,13 +2069,20 @@ class _TransactionScreenState extends State<TransactionScreen> {
     if (confirm == true) {
       setState(() => _deleting = true);
       try {
-        await DirectSqlService.deleteTransaction(tx.id);
+        // Charges are folded into the base row, so remove them together;
+        // otherwise they would reappear as standalone rows.
+        final deleteIds = [tx.id, ...linkedCharges.map((c) => c.id)];
+        for (final id in deleteIds) {
+          await DirectSqlService.deleteTransaction(id);
+        }
         final month = DateFormat('MMM').format(_currentDate).toLowerCase();
         final year = _currentDate.year.toString();
-        AppDataCache().removeTransaction(month, year, tx.id);
+        for (final id in deleteIds) {
+          AppDataCache().removeTransaction(month, year, id);
+        }
         if (mounted) {
           setState(() {
-            _transactions.removeWhere((t) => t.id == tx.id);
+            _transactions.removeWhere((t) => deleteIds.contains(t.id));
             _deleting = false;
           });
           ScaffoldMessenger.of(context).showSnackBar(
