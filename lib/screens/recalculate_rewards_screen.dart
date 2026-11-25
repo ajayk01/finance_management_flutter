@@ -34,9 +34,15 @@ class _TxCapLine {
     required this.rewards,
     required this.calculatedRewards,
     required this.usedAfter,
+    this.combinedUsedAfter,
   });
 
   final CreditCardCap cap;
+
+  /// Statement points of all caps sharing [cap]'s combined reward cap, up to
+  /// and including this transaction; null when the cap is not linked or the
+  /// card has no statement cycle.
+  final double? combinedUsedAfter;
 
   /// Points stored for this cap.
   final double rewards;
@@ -201,6 +207,17 @@ class _RecalculateRewardsScreenState extends State<RecalculateRewardsScreen> {
       );
       AppDataCache().invalidateAllTransactionCaches();
       await _refetchRows(cardId, ids, selectChanged: false);
+      // Recalculated rows change how much of a combined cap is left for the
+      // later transactions in the statement, so refresh those as well.
+      if (_caps.any((cap) => cap.isCombinedRewardCap)) {
+        final others = _transactions
+            .map((tx) => tx.id)
+            .where((id) => !ids.contains(id))
+            .toList();
+        if (others.isNotEmpty) {
+          await _refetchRows(cardId, others, selectChanged: true);
+        }
+      }
       await _reloadCapEntries(cardId);
       if (!mounted) return;
       final skipped =
@@ -289,21 +306,53 @@ class _RecalculateRewardsScreenState extends State<RecalculateRewardsScreen> {
       final used = (running[usageKey] ?? 0) + entry.rewards;
       running[usageKey] = used;
       final cap = capsById[entry.capId]!;
+      // The combined limit always applies per billing statement, whichever
+      // grouping is shown.
+      double? combinedUsed;
+      final billDay = _billDay;
+      final entryDate = DateTime.tryParse(entry.date);
+      if (cap.isCombinedRewardCap && billDay != null && entryDate != null) {
+        final combinedKey = 'C${cap.combinedRewardCapId}|'
+            '${StatementPeriod.forDate(entryDate, billDay).key}';
+        combinedUsed = (running[combinedKey] ?? 0) + entry.rewards;
+        running[combinedKey] = combinedUsed;
+      }
       result.putIfAbsent(entry.transactionId, () => []).add(_TxCapLine(
             cap: cap,
             rewards: entry.rewards,
-            calculatedRewards: DirectExpenseService.calculateRewardPoints(
-              amount: totalById[entry.transactionId] ?? entry.amount,
-              capPercentage: cap.capPercentage,
-              rewardPerAmount: cap.rewardPerAmount,
-            ).toDouble(),
+            calculatedRewards: _cappedCalculation(
+              calculated: DirectExpenseService.calculateRewardPoints(
+                amount: totalById[entry.transactionId] ?? entry.amount,
+                capPercentage: cap.capPercentage,
+                rewardPerAmount: cap.rewardPerAmount,
+              ),
+              cap: cap,
+              combinedUsedBefore:
+                  combinedUsed == null ? null : combinedUsed - entry.rewards,
+            ),
             usedAfter: used,
+            combinedUsedAfter: combinedUsed,
           ));
     }
     for (final lines in result.values) {
       lines.sort((a, b) => b.cap.capPercentage.compareTo(a.cap.capPercentage));
     }
     return result;
+  }
+
+  /// [calculated] points limited by what is left of the cap's combined reward
+  /// cap this statement, as recalculation stores them.
+  static double _cappedCalculation({
+    required int calculated,
+    required CreditCardCap cap,
+    required double? combinedUsedBefore,
+  }) {
+    if (combinedUsedBefore == null || cap.combinedRewardCapTotal <= 0) {
+      return calculated.toDouble();
+    }
+    final left = (cap.combinedRewardCapTotal - combinedUsedBefore).floor();
+    if (left <= 0) return 0;
+    return (calculated > left ? left : calculated).toDouble();
   }
 
   void _togglePeriod(_RewardPeriod period, bool? value) {
@@ -597,8 +646,11 @@ class _RecalculateRewardsScreenState extends State<RecalculateRewardsScreen> {
     final exceeded = hasLimit && line.usedAfter > cap.capTotalAmount;
     final periodWord =
         _grouping == _RewardGrouping.statement ? 'statement' : 'month';
-    final percent = cap.capPercentage
-        .toStringAsFixed(cap.capPercentage % 1 == 0 ? 0 : 2);
+    final percent = formatPlainNumber(cap.capPercentage);
+    final rate =
+        cap.rewardPerAmount == DirectExpenseService.defaultRewardPerAmount
+            ? '$percent%'
+            : '$percent pts per ${formatINR(cap.rewardPerAmount, decimals: 0)}';
     return Container(
       margin: const EdgeInsets.only(top: 4),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
@@ -614,7 +666,7 @@ class _RecalculateRewardsScreenState extends State<RecalculateRewardsScreen> {
               Expanded(
                 child: Text(
                   '${cap.capName.isEmpty ? 'Unnamed cap' : cap.capName}'
-                  ' · $percent pts per ${formatINR(cap.rewardPerAmount, decimals: 0)}'
+                  ' · $rate'
                   ' · ${cap.isBaseRewardCap ? 'Base' : 'Multiplier'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -655,7 +707,50 @@ class _RecalculateRewardsScreenState extends State<RecalculateRewardsScreen> {
               color: exceeded ? const Color(0xFFEF4444) : Colors.grey.shade600,
             ),
           ),
+          if (cap.isCombinedRewardCap) _buildCombinedLine(line),
         ],
+      ),
+    );
+  }
+
+  /// CreditCardTransactions.NOTES, e.g. why the combined cap zeroed rewards.
+  Widget _buildRewardNote(String text, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11,
+          fontStyle: FontStyle.italic,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCombinedLine(_TxCapLine line) {
+    final cap = line.cap;
+    final limit = cap.combinedRewardCapTotal;
+    final used = line.combinedUsedAfter;
+    final name = cap.combinedRewardCapName.isEmpty
+        ? 'Combined cap'
+        : cap.combinedRewardCapName;
+    final reached = used != null && limit > 0 && used >= limit;
+    final text = used == null
+        ? 'Shared "$name": ${limit.toStringAsFixed(0)} pts per statement '
+            '(no bill day, limit not applied)'
+        : 'Shared "$name" this statement: ${used.toStringAsFixed(0)} / '
+            '${limit.toStringAsFixed(0)}'
+            '${reached ? ' (limit reached)' : ' · left ${(limit - used).toStringAsFixed(0)}'}';
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: reached ? FontWeight.w700 : FontWeight.w500,
+          color: reached ? const Color(0xFFEF4444) : const Color(0xFF7C3AED),
+        ),
       ),
     );
   }
@@ -723,6 +818,14 @@ class _RecalculateRewardsScreenState extends State<RecalculateRewardsScreen> {
               ),
             ),
             ...capLines.map(_buildCapLine),
+            if (tx.rewardNotes.isNotEmpty)
+              _buildRewardNote('Note: ${tx.rewardNotes}',
+                  const Color(0xFFB91C1C)),
+            if (changed &&
+                tx.calculatedNotes.isNotEmpty &&
+                tx.calculatedNotes != tx.rewardNotes)
+              _buildRewardNote('After recalculation: ${tx.calculatedNotes}',
+                  const Color(0xFFB45309)),
           ],
         ),
         isThreeLine: true,

@@ -24,6 +24,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
   final _initialBalanceController = TextEditingController();
   final _usedAmountController = TextEditingController();
   final _totalLimitController = TextEditingController();
+  final _billDayController = TextEditingController();
 
   int _selectedType = 0; // 0=Bank, 1=Credit Card, 2=Investment
   bool _submitting = false;
@@ -47,6 +48,7 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
     _initialBalanceController.dispose();
     _usedAmountController.dispose();
     _totalLimitController.dispose();
+    _billDayController.dispose();
     super.dispose();
   }
 
@@ -98,6 +100,8 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
         accountType: _accountType,
         initialBalance: initialBalance,
         totalLimit: _isCreditCard ? totalLimit : null,
+        billGenerationDate:
+            _isCreditCard ? int.tryParse(_billDayController.text.trim()) : null,
       );
 
       if (mounted) {
@@ -203,6 +207,21 @@ class _AddAccountScreenState extends State<AddAccountScreen> {
                     final parsed = double.tryParse(v.trim());
                     if (parsed == null || parsed <= 0) {
                       return 'Enter a valid limit';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 16),
+                _buildTextField(
+                  label: 'Bill Generation Day',
+                  controller: _billDayController,
+                  hint: 'Day of month (1-31)',
+                  icon: Icons.event_outlined,
+                  keyboardType: TextInputType.number,
+                  validator: (v) {
+                    final parsed = int.tryParse(v?.trim() ?? '');
+                    if (parsed == null || parsed < 1 || parsed > 31) {
+                      return 'Enter a day between 1 and 31';
                     }
                     return null;
                   },

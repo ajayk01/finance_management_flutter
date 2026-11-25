@@ -5,6 +5,8 @@ import '../services/app_data_cache.dart';
 import '../services/direct_expense_service.dart';
 import '../services/direct_sql_service.dart';
 import '../services/splitwise_session_service.dart';
+import '../utils/currency_formatter.dart';
+import 'mcc_location_screen.dart';
 
 class AddTransactionScreen extends StatefulWidget {
   final TransactionModel? prefill;
@@ -37,6 +39,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   final TextEditingController _chargesController =
       TextEditingController(text: '');
   final TextEditingController _descController = TextEditingController();
+  // PF contribution (employee + employer) saved alongside a new salary.
+  final TextEditingController _pfController = TextEditingController();
   double _previousCharges = 0; // Track previous charges for auto-adjustment
   bool _showSplitwise = false;
   String _selectedGroup = '';
@@ -49,7 +53,10 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   String _selectedFromAccount = '';
   String _selectedToAccount = '';
   String _selectedCreditCardCapId = '';
+  // Legacy MCC of the transaction being edited; kept only so saving a
+  // transaction that has no location yet doesn't drop its MCC.
   String _selectedMccCodeId = '';
+  String _selectedMccLocationId = '';
   String? _fromAccountError;
   String? _toAccountError;
 
@@ -61,7 +68,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   List<CreditCardAccount> _creditCards = [];
   List<InvestmentAccount> _investmentAccounts = [];
   List<CreditCardCap> _creditCardCaps = [];
-  List<Map<String, dynamic>> _mccCodes = [];
+  List<Map<String, dynamic>> _mccLocations = [];
   List<SplitwiseGroup> _splitwiseGroups = [];
 
   static const _typeLabels = ['Income', 'Expense', 'Transfer', 'Investment'];
@@ -92,10 +99,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
 
     // Only update if the new amount is valid and different
     if (newAmount > 0 && (newAmount - currentAmount).abs() > 0.01) {
-      _amountController.text = newAmount == newAmount.roundToDouble() &&
-              newAmount == newAmount.truncateToDouble()
-          ? newAmount.toStringAsFixed(0)
-          : newAmount.toStringAsFixed(2);
+      _amountController.text = formatPlainNumber(newAmount);
     }
 
     // Update tracked charges
@@ -120,15 +124,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
         _selectedType = 3;
         break;
     }
-    _amountController.text = tx.amount == tx.amount.roundToDouble() &&
-            tx.amount == tx.amount.truncateToDouble()
-        ? tx.amount.toStringAsFixed(0)
-        : tx.amount.toString();
+    _amountController.text = formatPlainNumber(tx.amount, fullPrecision: true);
     _chargesController.text = tx.charges > 0
-        ? (tx.charges == tx.charges.roundToDouble() &&
-                tx.charges == tx.charges.truncateToDouble()
-            ? tx.charges.toStringAsFixed(0)
-            : tx.charges.toString())
+        ? formatPlainNumber(tx.charges, fullPrecision: true)
         : '';
     _previousCharges = tx.charges;
     _descController.text = tx.description;
@@ -162,9 +160,12 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
         _selectedToAccount = tx.investmentAccountName!;
     }
 
-    // MCC Code (if credit card transaction)
+    // MCC Location (if credit card transaction)
     if (tx.mccCodeId != null && tx.mccCodeId!.isNotEmpty) {
       _selectedMccCodeId = tx.mccCodeId!;
+    }
+    if (tx.mccLocationId != null && tx.mccLocationId!.isNotEmpty) {
+      _selectedMccLocationId = tx.mccLocationId!;
     }
     if (tx.creditCardCapId != null && tx.creditCardCapId!.isNotEmpty) {
       _selectedCreditCardCapId = tx.creditCardCapId!;
@@ -247,7 +248,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     required List<InvestmentAccount> invs,
     required List<CreditCardCap> caps,
     required List<SplitwiseGroup> groups,
-    required List<Map<String, dynamic>> mccCodes,
+    required List<Map<String, dynamic>> mccLocations,
   }) {
     if (!mounted) return;
     setState(() {
@@ -256,7 +257,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
       _creditCards = cards;
       _investmentAccounts = invs;
       _creditCardCaps = caps;
-      _mccCodes = mccCodes;
+      _mccLocations = mccLocations;
       _splitwiseGroups = groups;
       if (cats.isNotEmpty && _selectedCategory.isEmpty) {
         _selectedCategory = cats.first.name;
@@ -347,9 +348,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               member.id,
               () => TextEditingController(),
             );
-            controller.text = prefillAmount % 1 == 0
-                ? prefillAmount.toStringAsFixed(0)
-                : prefillAmount.toStringAsFixed(2);
+            controller.text = formatPlainNumber(prefillAmount);
           }
         }
         _pendingSplitwiseGroupId = null;
@@ -368,7 +367,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     await cache.loadFromLocal();
 
     try {
-      final mccCodes = await DirectSqlService.getAllMCCCodes();
+      final mccLocations = await DirectSqlService.getAllMCCLocations();
       if (mounted) {
         _applyFormData(
           cats: cache.categories,
@@ -377,11 +376,11 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
           invs: cache.investmentAccounts,
           caps: cache.creditCardCaps,
           groups: cache.splitwiseGroups,
-          mccCodes: mccCodes,
+          mccLocations: mccLocations,
         );
       }
     } catch (e) {
-      print('Error loading MCC codes: $e');
+      print('Error loading MCC locations: $e');
       _applyFormData(
         cats: cache.categories,
         banks: cache.bankAccounts,
@@ -389,7 +388,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
         invs: cache.investmentAccounts,
         caps: cache.creditCardCaps,
         groups: cache.splitwiseGroups,
-        mccCodes: [],
+        mccLocations: [],
       );
     }
   }
@@ -520,6 +519,20 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
 
   bool get _isTransferOrInvestment => _selectedType == 2 || _selectedType == 3;
 
+  static const _pfAccountName = 'PF';
+  static const _salaryCategoryName = 'Salary';
+
+  /// PF field shows for new income in the Salary category paid into a bank.
+  bool get _showPfField =>
+      !widget.isEdit &&
+      _selectedType == 0 &&
+      _selectedCategory == _salaryCategoryName &&
+      _bankAccounts.any((b) => b.name == _selectedAccount);
+
+  InvestmentAccount? get _pfAccount => _investmentAccounts
+      .where((a) => a.name.trim().toUpperCase() == _pfAccountName)
+      .firstOrNull;
+
   CreditCardAccount? get _selectedCreditCardAccount {
     final accountName =
         _isTransferOrInvestment ? _selectedFromAccount : _selectedAccount;
@@ -536,6 +549,13 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   String? get _transferMccCodeId =>
       _isTransferOrInvestment && _selectedCreditCardAccount != null
           ? (_selectedMccCodeId.trim().isEmpty ? null : _selectedMccCodeId)
+          : null;
+
+  String? get _transferMccLocationId =>
+      _isTransferOrInvestment && _selectedCreditCardAccount != null
+          ? (_selectedMccLocationId.trim().isEmpty
+              ? null
+              : _selectedMccLocationId)
           : null;
 
   bool get _showCardRewardFields => _isTransferOrInvestment
@@ -865,6 +885,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               mccCodeId: _selectedMccCodeId.trim().isNotEmpty
                   ? _selectedMccCodeId
                   : null,
+              mccLocationId: _selectedMccLocationId.trim().isNotEmpty
+                  ? _selectedMccLocationId
+                  : null,
               updateSplitwise: _showSplitwise,
               includeSplitwise: body['includeSplitwise'] == true,
               splitwiseGroupId: body['splitwiseGroupId']?.toString(),
@@ -889,6 +912,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               date: transactionDate,
               capId: _transferCapId,
               mccCodeId: _transferMccCodeId,
+              mccLocationId: _transferMccLocationId,
             );
             break;
           case 3:
@@ -905,6 +929,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               date: transactionDate,
               capId: _transferCapId,
               mccCodeId: _transferMccCodeId,
+              mccLocationId: _transferMccLocationId,
             );
             break;
         }
@@ -920,6 +945,27 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
       // ── Create mode (existing logic) ──
       switch (_selectedType) {
         case 0: // Income
+          final pfAmount = _showPfField
+              ? double.tryParse(_pfController.text.trim()) ?? 0
+              : 0.0;
+          if (pfAmount > 0) {
+            final pfAccount = _pfAccount;
+            if (pfAccount == null) {
+              throw StateError(
+                  'No active investment account named "$_pfAccountName"');
+            }
+            await DirectSqlService.addSalaryWithPf(
+              netAmount: amount,
+              pfAmount: pfAmount,
+              accountId: _accountIdForName(_selectedAccount),
+              pfAccountId: pfAccount.id,
+              categoryId: catObj.id,
+              subCategoryId: subCatObj.id,
+              notes: _descController.text,
+              date: transactionDate,
+            );
+            break;
+          }
           await DirectSqlService.addIncomeTransaction(
             amount: amount,
             accountId: _accountIdForName(_selectedAccount),
@@ -970,9 +1016,10 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
             capId: _isCreditCard && _selectedCreditCardCapId.trim().isNotEmpty
                 ? _selectedCreditCardCapId
                 : null,
-            mccCodeId: _isCreditCard && _selectedMccCodeId.trim().isNotEmpty
-                ? _selectedMccCodeId
-                : null,
+            mccLocationId:
+                _isCreditCard && _selectedMccLocationId.trim().isNotEmpty
+                    ? _selectedMccLocationId
+                    : null,
             includeSplitwise: _showSplitwise,
             splitwiseGroupId: _showSplitwise && _splitwiseGroups.isNotEmpty
                 ? _splitwiseGroups
@@ -1012,6 +1059,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
             date: transactionDate,
             capId: _transferCapId,
             mccCodeId: _transferMccCodeId,
+            mccLocationId: _transferMccLocationId,
           );
           break;
         case 3: // Investment
@@ -1027,6 +1075,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
             date: transactionDate,
             capId: _transferCapId,
             mccCodeId: _transferMccCodeId,
+            mccLocationId: _transferMccLocationId,
           );
           break;
       }
@@ -1103,6 +1152,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   @override
   void dispose() {
     _amountController.dispose();
+    _pfController.dispose();
     _chargesController.dispose();
     _descController.dispose();
     for (final c in _customAmountControllers.values) {
@@ -1284,7 +1334,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                     if (_showCardRewardFields) ...[
                       _buildCreditCardCapField(),
                       const SizedBox(height: 16),
-                      _buildMccCodeField(),
+                      _buildMccLocationField(),
                       const SizedBox(height: 16),
                     ],
                     // To Account
@@ -1320,14 +1370,53 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                     if (_selectedType == 1 && _isCreditCard) ...[
                       _buildCreditCardCapField(),
                       const SizedBox(height: 16),
-                      // ── MCC Code ──
-                      _buildMccCodeField(),
+                      // ── MCC Location ──
+                      _buildMccLocationField(),
                       const SizedBox(height: 16),
                     ],
 
                     // ── Category & Sub Category ──
                     _buildCategoryRow(),
                     const SizedBox(height: 16),
+
+                    // ── PF contribution (new Salary income only) ──
+                    if (_showPfField) ...[
+                      _buildTextField(
+                        label: 'PF contribution (employee + employer)',
+                        controller: _pfController,
+                        hint: 'Optional',
+                        icon: Icons.savings_outlined,
+                        keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true),
+                        prefix: '₹ ',
+                        inputFormatters: [
+                          FilteringTextInputFormatter.allow(
+                              RegExp(r'^\d*\.?\d*')),
+                        ],
+                        validator: (v) {
+                          final text = v?.trim() ?? '';
+                          if (text.isEmpty) return null;
+                          final parsed = double.tryParse(text);
+                          if (parsed == null || parsed < 0) {
+                            return 'Enter a valid amount';
+                          }
+                          if (parsed > 0 && _pfAccount == null) {
+                            return 'No investment account named "$_pfAccountName"';
+                          }
+                          return null;
+                        },
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6, left: 4),
+                        child: Text(
+                          'Amount = salary credited. Saves salary as amount + PF, '
+                          'and invests the PF into "$_pfAccountName".',
+                          style: TextStyle(
+                              fontSize: 12, color: Colors.grey.shade600),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
                   ],
 
                   // ── Description ──
@@ -1867,6 +1956,8 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                         color: Colors.grey.shade600,
                       ),
                     ),
+                    if (selectedCap != null && selectedCap.isCombinedRewardCap)
+                      _buildCombinedCapNote(selectedCap),
                   ],
                 ),
               ),
@@ -1877,31 +1968,57 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     );
   }
 
-  Widget _buildMccCodeField() {
-    Map<String, dynamic>? selectedMccCode;
-    if (_selectedMccCodeId.isNotEmpty) {
-      try {
-        selectedMccCode = _mccCodes.firstWhere(
-          (code) => code['id'].toString() == _selectedMccCodeId,
-          orElse: () => <String, dynamic>{},
-        );
-        if (selectedMccCode.isEmpty) {
-          selectedMccCode = null;
-        }
-      } catch (_) {
-        selectedMccCode = null;
-      }
-    }
+  /// Shared limit of the cap's combined reward cap this statement. Once it is
+  /// used up, saving gives 0 points on the linked caps.
+  Widget _buildCombinedCapNote(CreditCardCap cap) {
+    final left = cap.combinedRemainingAmount;
+    final reached = left <= 0;
+    final name = cap.combinedRewardCapName.isEmpty
+        ? 'combined cap'
+        : cap.combinedRewardCapName;
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: Text(
+        reached
+            ? 'Shared "$name" limit (${cap.combinedRewardCapTotal.toStringAsFixed(0)} pts) '
+                'reached this statement: this transaction earns 0 points.'
+            : 'Shared "$name": ${left.toStringAsFixed(0)} of '
+                '${cap.combinedRewardCapTotal.toStringAsFixed(0)} pts left '
+                'this statement',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: reached ? FontWeight.w700 : FontWeight.w500,
+          color: reached ? const Color(0xFFEF4444) : const Color(0xFF7C3AED),
+        ),
+      ),
+    );
+  }
 
-    final mccLabel = selectedMccCode != null
-        ? '${selectedMccCode['mcc_code']} - ${selectedMccCode['name']}'
-        : 'Select MCC Code (Optional)';
+  Map<String, dynamic>? get _selectedMccLocation {
+    if (_selectedMccLocationId.isEmpty) return null;
+    for (final location in _mccLocations) {
+      if (location['id'].toString() == _selectedMccLocationId) return location;
+    }
+    return null;
+  }
+
+  static String _mccLocationSubtitle(Map<String, dynamic> location) {
+    final mccName = location['mcc_name']?.toString() ?? '';
+    final mccCode = location['mcc_code']?.toString() ?? '-';
+    return mccName.isEmpty ? 'MCC $mccCode' : 'MCC $mccCode - $mccName';
+  }
+
+  Widget _buildMccLocationField() {
+    final selected = _selectedMccLocation;
+    final label = selected != null
+        ? '${selected['name']} (${_mccLocationSubtitle(selected)})'
+        : 'Select MCC Location (Optional)';
 
     return _buildTappableField(
-      label: 'MCC Code',
-      value: mccLabel,
-      icon: Icons.category_outlined,
-      onTap: _mccCodes.isNotEmpty ? _showMccCodePicker : null,
+      label: 'MCC Location',
+      value: label,
+      icon: Icons.place_outlined,
+      onTap: _showMccLocationPicker,
     );
   }
 
@@ -2117,7 +2234,12 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                         ),
                       ),
                       subtitle: Text(
-                        'Remaining: ₹${cap.remainingAmount.toStringAsFixed(2)}',
+                        cap.isCombinedRewardCap
+                            ? 'Remaining: ${cap.remainingAmount.clamp(0, double.infinity).toStringAsFixed(0)} pts '
+                                '· shared "${cap.combinedRewardCapName}" '
+                                '${cap.combinedRemainingAmount.clamp(0, double.infinity).toStringAsFixed(0)}'
+                                '/${cap.combinedRewardCapTotal.toStringAsFixed(0)} left'
+                            : 'Remaining: ${cap.remainingAmount.toStringAsFixed(0)} pts',
                         style: TextStyle(
                           fontSize: 12,
                           color: Colors.grey.shade600,
@@ -2145,8 +2267,26 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     );
   }
 
-  void _showMccCodePicker() {
-    if (_mccCodes.isEmpty) return;
+  Future<void> _openMccLocationManager(BuildContext sheetContext) async {
+    Navigator.pop(sheetContext);
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const MCCLocationScreen()),
+    );
+    try {
+      final locations = await DirectSqlService.getAllMCCLocations();
+      if (!mounted) return;
+      setState(() {
+        _mccLocations = locations;
+        if (_selectedMccLocation == null) _selectedMccLocationId = '';
+      });
+    } catch (e) {
+      print('Error reloading MCC locations: $e');
+    }
+  }
+
+  void _showMccLocationPicker() {
+    var query = '';
 
     showModalBottomSheet(
       context: context,
@@ -2155,114 +2295,177 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
       ),
       isScrollControlled: true,
       constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.7,
+        maxHeight: MediaQuery.of(context).size.height * 0.75,
       ),
       builder: (ctx) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.grey.shade300,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Select MCC Code',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: Color(0xFF1E293B),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: _mccCodes.length,
-                  itemBuilder: (context, index) {
-                    final code = _mccCodes[index];
-                    final codeId = code['id'].toString();
-                    final mccCode = code['mcc_code'];
-                    final name = code['name'];
-                    final selected = _selectedMccCodeId == codeId;
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final q = query.trim().toLowerCase();
+            final items = q.isEmpty
+                ? _mccLocations
+                : _mccLocations
+                    .where((l) =>
+                        '${l['name']} ${l['mcc_code']} ${l['mcc_name']}'
+                            .toLowerCase()
+                            .contains(q))
+                    .toList();
 
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Container(
-                        width: 40,
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? const Color(0xFF3B3BF9).withValues(alpha: 0.1)
-                              : const Color(0xFFF3F4F6),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          Icons.category,
-                          size: 20,
-                          color: selected
-                              ? const Color(0xFF3B3BF9)
-                              : Colors.grey.shade600,
-                        ),
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                20,
+                20,
+                32 + MediaQuery.of(ctx).viewInsets.bottom,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade300,
+                        borderRadius: BorderRadius.circular(2),
                       ),
-                      title: Text(
-                        '$mccCode - $name',
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Select MCC Location',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF1E293B),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    decoration: InputDecoration(
+                      hintText: 'Search by name or MCC',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      isDense: true,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onChanged: (v) => setSheetState(() => query = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final location = items[index];
+                        final locationId = location['id'].toString();
+                        final selected = _selectedMccLocationId == locationId;
+
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? const Color(0xFF3B3BF9)
+                                      .withValues(alpha: 0.1)
+                                  : const Color(0xFFF3F4F6),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(
+                              Icons.place,
+                              size: 20,
+                              color: selected
+                                  ? const Color(0xFF3B3BF9)
+                                  : Colors.grey.shade600,
+                            ),
+                          ),
+                          title: Text(
+                            location['name']?.toString() ?? '',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w500,
+                              color: selected
+                                  ? const Color(0xFF3B3BF9)
+                                  : const Color(0xFF1E293B),
+                            ),
+                          ),
+                          subtitle: Text(
+                            _mccLocationSubtitle(location),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
+                          trailing: selected
+                              ? const Icon(Icons.check_circle,
+                                  color: Color(0xFF3B3BF9), size: 22)
+                              : Icon(Icons.circle_outlined,
+                                  color: Colors.grey.shade300, size: 22),
+                          onTap: () {
+                            setState(() => _selectedMccLocationId = locationId);
+                            Navigator.pop(ctx);
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  if (items.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Text(
+                        _mccLocations.isEmpty
+                            ? 'No MCC locations yet'
+                            : 'No locations match your search',
                         style: TextStyle(
                           fontSize: 14,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w500,
-                          color: selected
-                              ? const Color(0xFF3B3BF9)
-                              : const Color(0xFF1E293B),
-                        ),
-                      ),
-                      subtitle: Text(
-                        'Code: $mccCode',
-                        style: TextStyle(
-                          fontSize: 12,
                           color: Colors.grey.shade600,
                         ),
                       ),
-                      trailing: selected
-                          ? const Icon(Icons.check_circle,
-                              color: Color(0xFF3B3BF9), size: 22)
-                          : Icon(Icons.circle_outlined,
-                              color: Colors.grey.shade300, size: 22),
-                      onTap: () {
-                        setState(() {
-                          _selectedMccCodeId = codeId;
-                        });
-                        Navigator.pop(ctx);
-                      },
-                    );
-                  },
-                ),
+                    ),
+                  const SizedBox(height: 8),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.edit_location_alt_outlined,
+                        color: Color(0xFF3B3BF9)),
+                    title: const Text(
+                      'Manage MCC Locations',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF3B3BF9),
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Add, edit or delete locations',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.grey.shade600,
+                      ),
+                    ),
+                    onTap: () => _openMccLocationManager(ctx),
+                  ),
+                  _buildClearMccLocationButton(ctx),
+                ],
               ),
-              const SizedBox(height: 8),
-              _buildClearMccButton(),
-            ],
-          ),
+            );
+          },
         );
       },
     );
   }
 
-  Widget _buildClearMccButton() {
+  Widget _buildClearMccLocationButton(BuildContext sheetContext) {
     return GestureDetector(
       onTap: () {
         setState(() {
+          _selectedMccLocationId = '';
           _selectedMccCodeId = '';
         });
-        Navigator.pop(context);
+        Navigator.pop(sheetContext);
       },
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 12),

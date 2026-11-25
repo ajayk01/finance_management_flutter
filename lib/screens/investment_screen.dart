@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/app_data_cache.dart';
 import '../services/direct_sql_service.dart';
+import '../services/zerodha_kite_service.dart';
 import '../utils/currency_formatter.dart';
+import 'investment_transactions_screen.dart';
 
 class _InvestmentWithdrawal {
   const _InvestmentWithdrawal({
@@ -14,28 +16,37 @@ class _InvestmentWithdrawal {
   final String bankAccountId;
 }
 
-class _CurrentValueEditorDialog extends StatefulWidget {
-  const _CurrentValueEditorDialog({
-    required this.accountName,
-    required this.currentValue,
+/// Dialog with one number field; pops the parsed value (null on cancel or
+/// invalid input). Used for current value and XIRR.
+class _NumberEditorDialog extends StatefulWidget {
+  const _NumberEditorDialog({
+    required this.title,
+    required this.initialValue,
+    required this.label,
+    this.prefixText,
+    this.suffixText,
+    this.signed = false,
   });
 
-  final String accountName;
-  final double currentValue;
+  final String title;
+  final double initialValue;
+  final String label;
+  final String? prefixText;
+  final String? suffixText;
+  final bool signed;
 
   @override
-  State<_CurrentValueEditorDialog> createState() =>
-      _CurrentValueEditorDialogState();
+  State<_NumberEditorDialog> createState() => _NumberEditorDialogState();
 }
 
-class _CurrentValueEditorDialogState extends State<_CurrentValueEditorDialog> {
+class _NumberEditorDialogState extends State<_NumberEditorDialog> {
   late final TextEditingController _controller;
 
   @override
   void initState() {
     super.initState();
     _controller = TextEditingController(
-      text: widget.currentValue.toStringAsFixed(2),
+      text: widget.initialValue.toStringAsFixed(2),
     );
   }
 
@@ -47,74 +58,18 @@ class _CurrentValueEditorDialogState extends State<_CurrentValueEditorDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-        title: Text('Update ${widget.accountName}'),
+        title: Text(widget.title),
         content: TextField(
           controller: _controller,
           autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: 'Current value',
-            prefixText: 'Rs. ',
-          ),
-          onSubmitted: (input) => Navigator.pop(
-            context,
-            double.tryParse(input.trim()),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(
-              context,
-              double.tryParse(_controller.text.trim()),
-            ),
-            child: const Text('Save'),
-          ),
-        ],
-      );
-}
-
-class _XirrEditorDialog extends StatefulWidget {
-  const _XirrEditorDialog({required this.accountName, required this.xirr});
-
-  final String accountName;
-  final double xirr;
-
-  @override
-  State<_XirrEditorDialog> createState() => _XirrEditorDialogState();
-}
-
-class _XirrEditorDialogState extends State<_XirrEditorDialog> {
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: widget.xirr.toStringAsFixed(2));
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text('Update ${widget.accountName} XIRR'),
-        content: TextField(
-          controller: _controller,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(
+          keyboardType: TextInputType.numberWithOptions(
             decimal: true,
-            signed: true,
+            signed: widget.signed,
           ),
-          decoration: const InputDecoration(
-            labelText: 'XIRR',
-            suffixText: '%',
+          decoration: InputDecoration(
+            labelText: widget.label,
+            prefixText: widget.prefixText,
+            suffixText: widget.suffixText,
           ),
           onSubmitted: (input) => Navigator.pop(
             context,
@@ -160,15 +115,24 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
 
     try {
       await cache.ensureAccounts();
-      final cachedAccounts = cache.activeInvestmentAccounts;
-      if (mounted && cachedAccounts.isNotEmpty) {
+      // Stop loading even when there are no investment accounts yet.
+      if (mounted) {
         setState(() {
-          _accounts = cachedAccounts;
+          _accounts = cache.activeInvestmentAccounts;
           _loading = false;
         });
       }
     } catch (e) {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// Refreshes accounts from the database and shows the latest list.
+  Future<void> _reloadAccounts() async {
+    final cache = AppDataCache();
+    await cache.refreshAccounts();
+    if (mounted) {
+      setState(() => _accounts = cache.activeInvestmentAccounts);
     }
   }
 
@@ -185,9 +149,11 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
   Future<void> _showCurrentValueEditor(InvestmentAccount account) async {
     final value = await showDialog<double>(
       context: context,
-      builder: (_) => _CurrentValueEditorDialog(
-        accountName: account.name,
-        currentValue: account.currentValue,
+      builder: (_) => _NumberEditorDialog(
+        title: 'Update ${account.name}',
+        initialValue: account.currentValue,
+        label: 'Current value',
+        prefixText: 'Rs. ',
       ),
     );
 
@@ -198,17 +164,39 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
         investmentAccountId: account.id,
         currentValue: value,
       );
-      final cache = AppDataCache();
-      await cache.refreshAccounts();
-      if (mounted) {
-        setState(() => _accounts = cache.activeInvestmentAccounts);
-      }
+      await _reloadAccounts();
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not update current value')),
         );
       }
+    }
+  }
+
+  /// Sets the account's current value to Zerodha holdings value + funds.
+  Future<void> _syncFromZerodha(InvestmentAccount account) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final value = await ZerodhaKiteService.instance.fetchPortfolioValue(context);
+      final total = double.parse(value.total.toStringAsFixed(2));
+      await DirectSqlService.updateInvestmentCurrentValue(
+        investmentAccountId: account.id,
+        currentValue: total < 0 ? 0 : total,
+      );
+      await _reloadAccounts();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Holdings ${formatINR(value.holdingsCurrentValue)} + funds '
+            '${formatINR(value.funds)} = ${formatINR(total)}',
+          ),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Zerodha sync failed: $e')),
+      );
     }
   }
 
@@ -300,11 +288,7 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
         investmentAccountId: account.id,
         toBankAccountId: withdrawal.bankAccountId,
       );
-      final cache = AppDataCache();
-      await cache.refreshAccounts();
-      if (mounted) {
-        setState(() => _accounts = cache.activeInvestmentAccounts);
-      }
+      await _reloadAccounts();
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -317,10 +301,8 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
   Future<void> _calculateXirr(InvestmentAccount account) async {
     try {
       final xirr = await DirectSqlService.calculateInvestmentXirr(account.id);
-      final cache = AppDataCache();
-      await cache.refreshAccounts();
+      await _reloadAccounts();
       if (mounted) {
-        setState(() => _accounts = cache.activeInvestmentAccounts);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
               content: Text('XIRR updated to ${xirr.toStringAsFixed(1)}%')),
@@ -338,9 +320,12 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
   Future<void> _showXirrEditor(InvestmentAccount account) async {
     final xirr = await showDialog<double>(
       context: context,
-      builder: (_) => _XirrEditorDialog(
-        accountName: account.name,
-        xirr: account.xirr,
+      builder: (_) => _NumberEditorDialog(
+        title: 'Update ${account.name} XIRR',
+        initialValue: account.xirr,
+        label: 'XIRR',
+        suffixText: '%',
+        signed: true,
       ),
     );
 
@@ -351,11 +336,7 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
         investmentAccountId: account.id,
         xirr: xirr,
       );
-      final cache = AppDataCache();
-      await cache.refreshAccounts();
-      if (mounted) {
-        setState(() => _accounts = cache.activeInvestmentAccounts);
-      }
+      await _reloadAccounts();
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -363,6 +344,15 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
         );
       }
     }
+  }
+
+  void _openTransactions(InvestmentAccount account) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => InvestmentTransactionsScreen(account: account),
+      ),
+    );
   }
 
   Future<void> _showInvestmentActions(InvestmentAccount account) async {
@@ -374,6 +364,14 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
+              leading: const Icon(Icons.receipt_long_outlined),
+              title: const Text('View all transactions'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _openTransactions(account);
+              },
+            ),
+            ListTile(
               leading: const Icon(Icons.edit_outlined),
               title: const Text('Update current value'),
               onTap: () {
@@ -381,6 +379,16 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
                 _showCurrentValueEditor(account);
               },
             ),
+            if (account.id == ZerodhaKiteService.investmentAccountId)
+              ListTile(
+                leading: const Icon(Icons.sync),
+                title: const Text('Sync current value from Zerodha'),
+                subtitle: const Text('Holdings current value + funds'),
+                onTap: () {
+                  Navigator.pop(sheetContext);
+                  _syncFromZerodha(account);
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.south_west_outlined),
               title: const Text('Withdraw'),
@@ -615,6 +623,7 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      onTap: () => _openTransactions(account),
       onLongPress: () => _showInvestmentActions(account),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),

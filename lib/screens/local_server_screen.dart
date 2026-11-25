@@ -200,6 +200,11 @@ Map<String, dynamic> _creditCardCapToJson(CreditCardCap cap) {
     'remainingAmount': cap.remainingAmount,
     'totalRewards': cap.totalRewards,
     'rewardPerAmount': cap.rewardPerAmount,
+    'isBaseRewardCap': cap.isBaseRewardCap,
+    'combinedRewardCapId': cap.combinedRewardCapId,
+    'combinedRewardCapName': cap.combinedRewardCapName,
+    'combinedRewardCapTotal': cap.combinedRewardCapTotal,
+    'combinedCurrentAmount': cap.combinedCurrentAmount,
   };
 }
 
@@ -230,6 +235,7 @@ Map<String, dynamic> _transactionToJson(TransactionModel transaction) {
     'includeSplitwise': transaction.includeSplitwise,
     'splitType': transaction.splitType,
     'mccCodeId': transaction.mccCodeId,
+    'mccLocationId': transaction.mccLocationId,
   };
 }
 
@@ -835,6 +841,7 @@ class _LocalServerScreenState extends State<LocalServerScreen> {
           subCategoryId: body['subCategoryId']?.toString(),
           capId: body['capId']?.toString(),
           mccCodeId: body['mccCodeId']?.toString(),
+          mccLocationId: body['mccLocationId']?.toString(),
           includeSplitwise: includeSplitwise,
           splitwiseGroupId: body['splitwiseGroupId']?.toString(),
           splitwiseUserIds: _optionalStringList(body['splitwiseUserIds']),
@@ -906,6 +913,7 @@ class _LocalServerScreenState extends State<LocalServerScreen> {
           description: body['description']?.toString(),
           capId: body['capId']?.toString(),
           mccCodeId: body['mccCodeId']?.toString(),
+          mccLocationId: body['mccLocationId']?.toString(),
           updateSplitwise: body['updateSplitwise'] != false,
           includeSplitwise: body['includeSplitwise'] == true,
           splitwiseGroupId: body['splitwiseGroupId']?.toString(),

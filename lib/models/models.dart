@@ -1,10 +1,4 @@
-// Helper to safely parse numbers that may come as strings
-double _toDouble(dynamic value) {
-  if (value == null) return 0;
-  if (value is num) return value.toDouble();
-  if (value is String) return double.tryParse(value) ?? 0;
-  return 0;
-}
+import '../utils/value_parsing.dart';
 
 // ─── Bank Account ────────────────────────────────────────────
 class BankAccount {
@@ -27,8 +21,8 @@ class BankAccount {
   factory BankAccount.fromJson(Map<String, dynamic> json) => BankAccount(
         id: json['id'].toString(),
         name: json['name'] ?? '',
-        balance: _toDouble(json['balance'] ?? json['currentBalance']),
-        initialBalance: _toDouble(json['initialBalance']),
+        balance: parseDouble(json['balance'] ?? json['currentBalance']),
+        initialBalance: parseDouble(json['initialBalance']),
         isActive: json['isActive'] ?? true,
         logo: json['logo'],
       );
@@ -60,10 +54,10 @@ class CreditCardAccount {
       CreditCardAccount(
         id: json['id'].toString(),
         name: json['name'] ?? '',
-        usedAmount: _toDouble(json['usedAmount']),
-        totalLimit: _toDouble(json['totalLimit']),
-        availableCredit: _toDouble(json['availableCredit']),
-        rewardPoints: _toDouble(json['rewardPoints']),
+        usedAmount: parseDouble(json['usedAmount']),
+        totalLimit: parseDouble(json['totalLimit']),
+        availableCredit: parseDouble(json['availableCredit']),
+        rewardPoints: parseDouble(json['rewardPoints']),
         isActive: json['isActive'] ?? true,
         logo: json['logo'],
       );
@@ -93,12 +87,49 @@ class InvestmentAccount {
       InvestmentAccount(
         id: json['id'].toString(),
         name: json['name'] ?? '',
-        totalInvested: _toDouble(json['totalInvested']),
-        totalWithdraw: _toDouble(json['totalWithdraw']),
-        currentValue: _toDouble(json['currentValue']),
-        xirr: _toDouble(json['xirr']),
+        totalInvested: parseDouble(json['totalInvested']),
+        totalWithdraw: parseDouble(json['totalWithdraw']),
+        currentValue: parseDouble(json['currentValue']),
+        xirr: parseDouble(json['xirr']),
         isActive: json['isActive'] ?? true,
       );
+}
+
+// ─── Investment account transaction (any type touching the account) ──
+class InvestmentTransaction {
+  final String id;
+  final DateTime date;
+  final double amount;
+
+  /// Raw TRANSCATION_TYPE: 1 expense, 2 income, 3 transfer, 4 investment,
+  /// 5 investment withdrawal.
+  final int transactionType;
+
+  /// True when money left the investment account (it is FROM_ACCOUNT_ID).
+  final bool isOutflow;
+  final String counterpartyAccountName;
+  final String categoryName;
+  final String notes;
+
+  const InvestmentTransaction({
+    required this.id,
+    required this.date,
+    required this.amount,
+    required this.transactionType,
+    required this.isOutflow,
+    required this.counterpartyAccountName,
+    required this.categoryName,
+    required this.notes,
+  });
+
+  String get typeLabel => switch (transactionType) {
+        1 => 'Expense',
+        2 => 'Income',
+        3 => 'Transfer',
+        4 => isOutflow ? 'Investment out' : 'Deposit',
+        5 => 'Withdrawal',
+        _ => 'Other',
+      };
 }
 
 // ─── Transaction ─────────────────────────────────────────────
@@ -128,6 +159,7 @@ class TransactionModel {
   final bool includeSplitwise;
   final String? splitType;
   final String? mccCodeId;
+  final String? mccLocationId;
   final String? creditCardCapId;
   final String? fromAccountId;
   final String? toAccountId;
@@ -158,6 +190,7 @@ class TransactionModel {
     this.includeSplitwise = false,
     this.splitType,
     this.mccCodeId,
+    this.mccLocationId,
     this.creditCardCapId,
     this.fromAccountId,
     this.toAccountId,
@@ -176,11 +209,11 @@ class TransactionModel {
       date: date,
       time: time,
       description: json['description'] ?? '',
-      amount: _toDouble(json['amount']),
-      charges: _toDouble(json['charges']),
-      rewards: _toDouble(json['rewards']),
-      rewardsBase: _toDouble(json['rewardsBase']),
-      rewardsExtra: _toDouble(json['rewardsExtra']),
+      amount: parseDouble(json['amount']),
+      charges: parseDouble(json['charges']),
+      rewards: parseDouble(json['rewards']),
+      rewardsBase: parseDouble(json['rewardsBase']),
+      rewardsExtra: parseDouble(json['rewardsExtra']),
       rewardsName: json['rewardsName']?.toString() ?? '',
       type: json['type'] ?? '',
       category: json['category'],
@@ -199,6 +232,7 @@ class TransactionModel {
       includeSplitwise: json['includeSplitwise'] == true,
       splitType: json['splitType']?.toString(),
       mccCodeId: json['mccCodeId']?.toString(),
+      mccLocationId: json['mccLocationId']?.toString(),
       creditCardCapId: json['creditCardCapId']?.toString(),
       fromAccountId: json['fromAccountId']?.toString(),
       toAccountId: json['toAccountId']?.toString(),
@@ -324,7 +358,7 @@ class Category {
   factory Category.fromJson(Map<String, dynamic> json) => Category(
         id: json['id'].toString(),
         name: json['name'] ?? '',
-        budget: _toDouble(json['budget']),
+        budget: parseDouble(json['budget']),
         type: json['type'] ?? '',
         subCategories: (json['subCategories'] as List?)
                 ?.map((s) => SubCategory.fromJson(s))
@@ -351,7 +385,7 @@ class SubCategory {
         id: json['id'].toString(),
         categoryId: json['categoryId'].toString(),
         name: json['name'] ?? '',
-        budget: _toDouble(json['budget']),
+        budget: parseDouble(json['budget']),
       );
 }
 
@@ -370,6 +404,22 @@ class CreditCardCap {
   final double rewardPerAmount;
   final bool isBaseRewardCap;
 
+  /// Combined reward cap (CombinedCreditCardRewardDetails) this cap shares
+  /// its reward limit with; null when the cap is not part of one.
+  final String? combinedRewardCapId;
+  final String combinedRewardCapName;
+
+  /// Reward points limit shared by every cap linked to the combined cap.
+  final double combinedRewardCapTotal;
+
+  /// Points earned this statement by all caps linked to the combined cap.
+  final double combinedCurrentAmount;
+
+  bool get isCombinedRewardCap => combinedRewardCapId != null;
+
+  double get combinedRemainingAmount =>
+      combinedRewardCapTotal - combinedCurrentAmount;
+
   CreditCardCap({
     required this.id,
     required this.creditCardId,
@@ -383,22 +433,47 @@ class CreditCardCap {
     this.totalRewards = 0,
     this.rewardPerAmount = 100,
     this.isBaseRewardCap = false,
+    this.combinedRewardCapId,
+    this.combinedRewardCapName = '',
+    this.combinedRewardCapTotal = 0,
+    this.combinedCurrentAmount = 0,
   });
 
   factory CreditCardCap.fromJson(Map<String, dynamic> json) => CreditCardCap(
         id: json['id'].toString(),
         creditCardId: json['creditCardId'].toString(),
         capName: json['capName'] ?? '',
-        capTotalAmount: _toDouble(json['capTotalAmount']),
-        capPercentage: _toDouble(json['capPercentage']),
-        capCurrentAmount: _toDouble(json['capCurrentAmount']),
-        capCurrentSpend: _toDouble(json['capCurrentSpend']),
-        cardCurrentSpend: _toDouble(json['cardCurrentSpend']),
-        remainingAmount: _toDouble(json['remainingAmount']),
-        totalRewards: _toDouble(json['totalRewards']),
-        rewardPerAmount: _toDouble(json['rewardPerAmount'] ?? 100),
-        isBaseRewardCap: _toDouble(json['isBaseRewardCap']) == 1,
+        capTotalAmount: parseDouble(json['capTotalAmount']),
+        capPercentage: parseDouble(json['capPercentage']),
+        capCurrentAmount: parseDouble(json['capCurrentAmount']),
+        capCurrentSpend: parseDouble(json['capCurrentSpend']),
+        cardCurrentSpend: parseDouble(json['cardCurrentSpend']),
+        remainingAmount: parseDouble(json['remainingAmount']),
+        totalRewards: parseDouble(json['totalRewards']),
+        rewardPerAmount: parseDouble(json['rewardPerAmount'] ?? 100),
+        isBaseRewardCap: parseDouble(json['isBaseRewardCap']) == 1,
+        combinedRewardCapId: json['combinedRewardCapId']?.toString(),
+        combinedRewardCapName: json['combinedRewardCapName'] ?? '',
+        combinedRewardCapTotal: parseDouble(json['combinedRewardCapTotal']),
+        combinedCurrentAmount: parseDouble(json['combinedCurrentAmount']),
       );
+}
+
+// ─── Combined Credit Card Reward Cap ─────────────────────────
+/// A reward cap shared by several [CreditCardCap]s of one card
+/// (CombinedCreditCardRewardDetails).
+class CombinedRewardCap {
+  final String id;
+  final String creditCardId;
+  final String name;
+  final double combinedRewardCap;
+
+  const CombinedRewardCap({
+    required this.id,
+    required this.creditCardId,
+    required this.name,
+    required this.combinedRewardCap,
+  });
 }
 
 class RewardRedemptionMethod {
@@ -427,9 +502,9 @@ class RewardRedemptionMethod {
       RewardRedemptionMethod(
         id: json['ID'].toString(),
         name: json['REDEMPTION_NAME'] as String,
-        valuePerPoint: _toDouble(json['VALUE_PER_POINT']).toInt(),
-        charges: _toDouble(json['CHARGES']).toInt(),
-        maxPercentage: _toDouble(json['MAX_REDEMPTION_PERCENTAGE']).toInt(),
+        valuePerPoint: parseDouble(json['VALUE_PER_POINT']).toInt(),
+        charges: parseDouble(json['CHARGES']).toInt(),
+        maxPercentage: parseDouble(json['MAX_REDEMPTION_PERCENTAGE']).toInt(),
       );
 }
 

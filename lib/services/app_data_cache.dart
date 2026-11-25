@@ -256,23 +256,13 @@ class AppDataCache {
 
   /// Clear all cached data (e.g. on logout)
   void clear() {
-    _bankAccounts = [];
-    _creditCardAccounts = [];
-    _investmentAccounts = [];
+    invalidateAccountsCache();
+    invalidateAllTransactionCaches();
     _categories = [];
     _creditCardCaps = [];
     _splitwiseGroups = [];
-    _accountsLoaded = false;
     _categoriesLoaded = false;
     _capsLoaded = false;
     _groupsLoaded = false;
-    _transactionsCache.clear();
-    _expenseByCategoryCache.clear();
-    _incomeByCategoryCache.clear();
-    _monthlyExpenseByCategoryCache.clear();
-    _monthlyIncomeByCategoryCache.clear();
-    _totalIncomeCache.clear();
-    _totalExpenseCache.clear();
-    _totalInvestmentCache.clear();
   }
 }

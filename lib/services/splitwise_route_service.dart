@@ -1,10 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import '../models/models.dart';
+import '../utils/value_parsing.dart';
 import 'mysql_service.dart';
+import 'splitwise_config.dart';
 import 'splitwise_session_service.dart';
 
 class SplitwiseRouteService {
@@ -13,14 +14,12 @@ class SplitwiseRouteService {
 
   final MySqlService _mySqlService;
 
-  static String get _currentUserId =>
-      (dotenv.env['SPLITWISE_CURRENT_USER_ID'] ?? '57391213').trim();
 
   Future<Map<String, dynamic>> _fetchSplitwise(
     String endpoint,
     Future<void> Function() reauthenticate,
   ) async {
-    final url = Uri.parse('https://secure.splitwise.com/api/v3.0/$endpoint');
+    final url = Uri.parse('$splitwiseApiBase$endpoint');
     final response = await SplitwiseSessionService.instance.get(
       url,
       headers: {
@@ -70,7 +69,7 @@ class SplitwiseRouteService {
       final dbFriends = dbFriendsResult['rows'] as List? ?? const [];
       final response = await _fetchSplitwise(
         'get_friends',
-        reauthenticate ?? _missingReauthentication,
+        reauthenticate ?? missingSplitwiseReauthentication,
       );
       final apiFriends = response['friends'] as List? ?? const [];
       final apiFriendsById = <String, Map<String, dynamic>>{};
@@ -87,7 +86,7 @@ class SplitwiseRouteService {
         final data = Map<String, dynamic>.from(friend);
         final splitwiseFriendId = data['SPLITWISE_FRIEND_ID']?.toString() ?? '';
         final apiFriend = apiFriendsById[splitwiseFriendId];
-        final dbAmount = _toDouble(data['TOTAL_OWNS']);
+        final dbAmount = parseDouble(data['TOTAL_OWNS']);
         final splitwiseAmount =
             apiFriend == null ? 0.0 : _parseFriendBalance(apiFriend);
         if (dbAmount.abs() < 0.01 && splitwiseAmount.abs() < 0.01)
@@ -113,7 +112,7 @@ class SplitwiseRouteService {
     required String dbFriendId,
     Future<void> Function()? reauthenticate,
   }) async {
-    final friendId = _toInt(dbFriendId);
+    final friendId = parseInt(dbFriendId);
     if (friendId == null) {
       throw ArgumentError('Invalid friend ID');
     }
@@ -135,7 +134,7 @@ class SplitwiseRouteService {
       final expenses = <Map<String, dynamic>>[];
       for (final row in rows.whereType<Map>()) {
         final data = Map<String, dynamic>.from(row);
-        final timestamp = _toInt(data['DATE']);
+        final timestamp = parseInt(data['DATE']);
         final expense = <String, dynamic>{
           'id': data['SPLITWISE_TRANSACTION_ID']?.toString() ?? '',
           'transactionId': data['TRANSACTION_ID']?.toString() ?? '',
@@ -145,14 +144,14 @@ class SplitwiseRouteService {
               ? ''
               : DateTime.fromMillisecondsSinceEpoch(timestamp)
                   .toIso8601String(),
-          'amount': _toDouble(data['SPLITED_AMOUNT']),
-          'totalAmount': _toDouble(data['SPLITED_AMOUNT']),
+          'amount': parseDouble(data['SPLITED_AMOUNT']),
+          'totalAmount': parseDouble(data['SPLITED_AMOUNT']),
         };
         if (expense['isImported'] == true &&
             expense['id'].toString().isNotEmpty) {
           final detail = await _fetchSplitwise(
             'get_expense/${expense['id']}',
-            reauthenticate ?? _missingReauthentication,
+            reauthenticate ?? missingSplitwiseReauthentication,
           );
           final splitwiseExpense = detail['expense'];
           if (splitwiseExpense is Map) {
@@ -181,8 +180,8 @@ class SplitwiseRouteService {
     Map<String, String> updatedDescriptions = const {},
     DateTime? date,
   }) async {
-    final friendId = _toInt(dbFriendId);
-    final accountId = _toInt(bankAccountId);
+    final friendId = parseInt(dbFriendId);
+    final accountId = parseInt(bankAccountId);
     if (friendId == null || accountId == null) {
       throw ArgumentError('Invalid friend or bank account ID');
     }
@@ -231,7 +230,7 @@ class SplitwiseRouteService {
       );
       final splitRows = splitsResult['rows'] as List? ?? const [];
       final dbAmount = splitRows.whereType<Map>().fold<double>(0, (total, row) {
-        return total + _toDouble(row['SPLITED_AMOUNT']);
+        return total + parseDouble(row['SPLITED_AMOUNT']);
       });
       if ((dbAmount - clientAmount).abs() > 0.01) {
         throw StateError(
@@ -245,15 +244,15 @@ class SplitwiseRouteService {
       await _mySqlService.executeWriteQuery('START TRANSACTION');
       try {
         final localSplitRows = splitRows.whereType<Map>().where(
-              (row) => _toInt(row['TRANSACTION_ID']) != null,
+              (row) => parseInt(row['TRANSACTION_ID']) != null,
             );
         final localSettlementAmount = localSplitRows.fold<double>(
           0,
-          (total, row) => total + _toDouble(row['SPLITED_AMOUNT']),
+          (total, row) => total + parseDouble(row['SPLITED_AMOUNT']),
         );
         final dummyTransactionIds = localSplitRows
             .whereType<Map>()
-            .map((row) => _toInt(row['SPLITED_TRANSACTION_ID']))
+            .map((row) => parseInt(row['SPLITED_TRANSACTION_ID']))
             .whereType<int>()
             .join(', ');
         if (localSettlementAmount > 0) {
@@ -273,9 +272,9 @@ class SplitwiseRouteService {
 
         for (final row in splitRows.whereType<Map>()) {
           final split = Map<String, dynamic>.from(row);
-          final splitAmount = _toDouble(split['SPLITED_AMOUNT']);
-          final dummyTransactionId = _toInt(split['SPLITED_TRANSACTION_ID']);
-          final transactionId = _toInt(split['TRANSACTION_ID']);
+          final splitAmount = parseDouble(split['SPLITED_AMOUNT']);
+          final dummyTransactionId = parseInt(split['SPLITED_TRANSACTION_ID']);
+          final transactionId = parseInt(split['TRANSACTION_ID']);
           final splitwiseTransactionId =
               split['SPLITWISE_TRANSACTION_ID']?.toString() ?? '';
           final categoryAssignment = transactionId == null
@@ -285,11 +284,11 @@ class SplitwiseRouteService {
               ? importedExpenseDetails[splitwiseTransactionId]
               : null;
           final categoryId = categoryAssignment == null
-              ? _toInt(split['CATEGORY_ID'])
-              : _toInt(categoryAssignment['categoryId']);
+              ? parseInt(split['CATEGORY_ID'])
+              : parseInt(categoryAssignment['categoryId']);
           final subCategoryId = categoryAssignment == null
-              ? _toInt(split['SUB_CATEGORY_ID'])
-              : _toInt(categoryAssignment['subCategoryId']);
+              ? parseInt(split['SUB_CATEGORY_ID'])
+              : parseInt(categoryAssignment['subCategoryId']);
 
           if (transactionId == null && categoryId == null) {
             throw StateError(
@@ -371,7 +370,7 @@ class SplitwiseRouteService {
   Future<int> syncNotifications({
     Future<void> Function()? reauthenticate,
   }) async {
-    final renewSession = reauthenticate ?? _missingReauthentication;
+    final renewSession = reauthenticate ?? missingSplitwiseReauthentication;
     final config = MySqlConfig.fromDotEnv();
     await _mySqlService.connect(config);
 
@@ -382,7 +381,7 @@ class SplitwiseRouteService {
       final syncRows = syncTimeResult['rows'] as List? ?? const [];
       final lastSyncTime = syncRows.isEmpty
           ? null
-          : _toInt(Map<String, dynamic>.from(syncRows.first as Map)['TIME']);
+          : parseInt(Map<String, dynamic>.from(syncRows.first as Map)['TIME']);
 
       final notifications = await _getNewNotifications(
         lastSyncTime: lastSyncTime,
@@ -415,11 +414,11 @@ class SplitwiseRouteService {
             .whereType<Map>()
             .cast<Map>()
             .firstWhere(
-              (item) => item['from']?.toString() == _currentUserId,
+              (item) => item['from']?.toString() == splitwiseCurrentUserId,
               orElse: () => const <String, dynamic>{},
             );
         final splitwiseFriendId = repayment['to']?.toString();
-        final amount = _toDouble(repayment['amount']);
+        final amount = parseDouble(repayment['amount']);
         if (splitwiseFriendId == null ||
             splitwiseFriendId.isEmpty ||
             amount <= 0) {
@@ -436,7 +435,7 @@ class SplitwiseRouteService {
           continue;
         }
 
-        final localFriendId = _toInt(
+        final localFriendId = parseInt(
           Map<String, dynamic>.from(friendRows.first as Map)['ID'],
         );
         if (localFriendId == null) {
@@ -454,7 +453,7 @@ class SplitwiseRouteService {
         );
         final existingRows = existing['rows'] as List? ?? const [];
         if (existingRows.isNotEmpty) {
-          final existingAmount = _toDouble(
+          final existingAmount = parseDouble(
             Map<String, dynamic>.from(existingRows.first as Map)[
                 'SPLITED_AMOUNT'],
           );
@@ -531,7 +530,7 @@ class SplitwiseRouteService {
             (createdAt != null &&
                 createdAt.millisecondsSinceEpoch > lastSyncTime);
         return !content.contains('settle all balance') &&
-            createdBy != _currentUserId &&
+            createdBy != splitwiseCurrentUserId &&
             isAfterLastSync;
       }).toList();
 
@@ -566,7 +565,7 @@ class SplitwiseRouteService {
   Future<List<SplitwiseGroup>> getGroupsWithMembers({
     Future<void> Function()? reauthenticate,
   }) async {
-    final renewSession = reauthenticate ?? _missingReauthentication;
+    final renewSession = reauthenticate ?? missingSplitwiseReauthentication;
 
     final config = MySqlConfig.fromDotEnv();
     await _mySqlService.connect(config);
@@ -642,20 +641,6 @@ class SplitwiseRouteService {
     }
   }
 
-  Future<void> _missingReauthentication() {
-    throw StateError('Splitwise session expired. Please sign in again.');
-  }
-
-  static double _toDouble(dynamic value) {
-    if (value is num) return value.toDouble();
-    return double.tryParse(value?.toString() ?? '') ?? 0;
-  }
-
-  static int? _toInt(dynamic value) {
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    return int.tryParse(value?.toString() ?? '');
-  }
 
   static double _parseFriendBalance(Map<String, dynamic> friend) {
     final balance = friend['balance'] ?? friend['balances'];
@@ -664,12 +649,12 @@ class SplitwiseRouteService {
         if (entry['currency_code']?.toString() != 'INR') {
           return total;
         }
-        return total + _toDouble(entry['amount'] ?? entry['balance']);
+        return total + parseDouble(entry['amount'] ?? entry['balance']);
       });
     }
     if (balance is Map) {
-      return _toDouble(balance['amount'] ?? balance['balance']);
+      return parseDouble(balance['amount'] ?? balance['balance']);
     }
-    return _toDouble(friend['amount']);
+    return parseDouble(friend['amount']);
   }
 }

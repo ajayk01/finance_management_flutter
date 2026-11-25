@@ -1,32 +1,38 @@
 import 'dart:convert';
 
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import 'mysql_service.dart';
+import 'splitwise_config.dart';
 import 'splitwise_session_service.dart';
+import '../utils/combined_reward_cap.dart';
+import '../utils/linked_charges.dart';
+import '../utils/value_parsing.dart';
 
 class DirectExpenseService {
   static const int _transactionTypeExpense = 1;
 
-  /// Block size used when a cap has no REWARD_PER_AMOUNT configured.
+  /// REWARD_PER_AMOUNT of a plain percentage cap, also used when it is unset.
   static const double defaultRewardPerAmount = 100;
 
-  /// Points are earned per full [rewardPerAmount] block of the amount:
-  /// floor(amount / rewardPerAmount) x capPercentage (points per block).
-  /// e.g. 1849 / 200 = 9.245 -> 9 blocks x 4 = 36 points. The leftover part of
-  /// the amount below one block earns nothing. A missing block size falls
-  /// back to 100, matching how caps are loaded elsewhere.
+  /// Points a cap earns on [amount]:
+  /// - [rewardPerAmount] is 100 (or unset): capPercentage is a plain percent,
+  ///   floor(amount x capPercentage / 100). e.g. 299 at 10% = 29.9 -> 29.
+  /// - any other [rewardPerAmount]: points per full block of that size,
+  ///   floor(amount / rewardPerAmount) x capPercentage. e.g. 1849 with 4 pts
+  ///   per 200 = 9 blocks x 4 = 36; the part below one block earns nothing.
   static int calculateRewardPoints({
     required double amount,
     required double capPercentage,
     required double rewardPerAmount,
   }) {
     if (amount <= 0 || capPercentage <= 0) return 0;
-    final blockSize =
-        rewardPerAmount > 0 ? rewardPerAmount : defaultRewardPerAmount;
-    // Small epsilon so e.g. 600 / 200 stays 3 despite floating-point error.
-    final blocks = (amount / blockSize + 1e-9).floor();
-    return (blocks * capPercentage).floor();
+    // Small epsilons keep e.g. 300 x 10 / 100 at 30 and 600 / 200 at 3
+    // despite floating-point error.
+    if (rewardPerAmount <= 0 || rewardPerAmount == defaultRewardPerAmount) {
+      return (amount * capPercentage / 100 + 1e-9).floor();
+    }
+    final blocks = (amount / rewardPerAmount + 1e-9).floor();
+    return (blocks * capPercentage + 1e-9).floor();
   }
 
   static Future<Map<String, dynamic>> addExpense({
@@ -39,6 +45,7 @@ class DirectExpenseService {
     String? subCategoryId,
     String? capId,
     String? mccCodeId,
+    String? mccLocationId,
     bool includeSplitwise = false,
     String? splitwiseGroupId,
     List<String>? splitwiseUserIds,
@@ -83,13 +90,10 @@ class DirectExpenseService {
           date: date,
           reauthenticate: reauthenticateSplitwise,
         );
-        splitwiseTransactionId =
-            splitwiseResponse['expenses']?[0]?['id']?.toString() ??
-                splitwiseResponse['id']?.toString();
+        splitwiseTransactionId = _splitwiseExpenseId(splitwiseResponse);
       }
 
-      await service.executeWriteQuery('START TRANSACTION');
-      try {
+      return await service.inTransaction(() async {
         final transactionId = await _insertExpenseTransaction(
           service: service,
           amount: amount,
@@ -103,39 +107,17 @@ class DirectExpenseService {
         if (shouldUseSplitwise &&
             splitPayload != null &&
             splitwiseTransactionId != null) {
-          final userMapping = await _createSplitwiseToDbMapping(service);
-          final dummyTxId = await _insertDummyTransaction(
+          await _recordSplitwiseShares(
             service: service,
+            splitwiseTransactionId: splitwiseTransactionId,
+            transactionId: transactionId,
+            splitwiseUserIds: splitwiseUserIds,
+            customAmounts: splitPayload.customAmounts,
             epochTime: epochTime,
             description: description,
             categoryId: categoryId,
             subCategoryId: subCategoryId,
           );
-
-          for (final userId in splitwiseUserIds) {
-            if (_isCurrentUser(userId)) {
-              continue;
-            }
-
-            final dbFriendId = userMapping[userId];
-            if (dbFriendId == null) {
-              continue;
-            }
-
-            final splitAmount = splitPayload.customAmounts[userId];
-            if (splitAmount == null) {
-              throw StateError('Custom amount not found for user $userId');
-            }
-
-            await _insertSplitwiseTransaction(
-              service: service,
-              splitwiseTransactionId: splitwiseTransactionId,
-              transactionId: transactionId,
-              friendId: dbFriendId,
-              splitAmount: splitAmount,
-              splitedTransactionId: dummyTxId,
-            );
-          }
         }
 
         if (capId != null &&
@@ -148,6 +130,7 @@ class DirectExpenseService {
             capId: capId,
             amount: amount + charges,
             mccCodeId: mccCodeId,
+            mccLocationId: mccLocationId,
           );
         }
 
@@ -157,24 +140,20 @@ class DirectExpenseService {
             service: service,
             amount: charges,
             epochTime: epochTime,
-            description: 'Charges for $transactionId',
+            description: chargesNote(transactionId),
             accountId: parsedAccount.id,
             categoryId: chargesCategory.categoryId,
             subCategoryId: chargesCategory.subCategoryId,
           );
         }
 
-        await service.executeWriteQuery('COMMIT');
-        return {
+        return <String, dynamic>{
           'success': true,
           'message': 'Expense added successfully.',
           'transactionId': transactionId,
           'splitwiseTransactionId': splitwiseTransactionId,
         };
-      } catch (error) {
-        await service.executeWriteQuery('ROLLBACK');
-        rethrow;
-      }
+      });
     } finally {
       await service.disconnect();
     }
@@ -191,6 +170,7 @@ class DirectExpenseService {
     String? description,
     String? capId,
     String? mccCodeId,
+    String? mccLocationId,
     bool updateSplitwise = true,
     bool includeSplitwise = false,
     String? splitwiseGroupId,
@@ -228,8 +208,7 @@ class DirectExpenseService {
       await service.connect(config);
 
       try {
-        await service.executeWriteQuery('START TRANSACTION');
-        try {
+        return await service.inTransaction(() async {
           await service.executeWriteQuery(
             '''
 UPDATE Transactions
@@ -249,7 +228,7 @@ WHERE ID = :id
               'amount': amount,
               'fromAccountId': parsedAccount.id,
               'categoryId': int.parse(categoryId),
-              'subCategoryId': _parseNullableInt(subCategoryId),
+              'subCategoryId': parseOptionalInt(subCategoryId),
               'id': transactionId,
               'transactionType': _transactionTypeExpense,
             },
@@ -269,6 +248,7 @@ WHERE ID = :id
                 capId: capId,
                 amount: amount + charges,
                 mccCodeId: mccCodeId,
+                mccLocationId: mccLocationId,
               );
             }
           }
@@ -301,7 +281,7 @@ WHERE TRANSACTION_ID = $transactionId
               }
 
               final dummyTxIds = existingRows
-                  .map((row) => _toInt(row['SPLITED_TRANSACTION_ID']))
+                  .map((row) => parseInt(row['SPLITED_TRANSACTION_ID']))
                   .where((id) => id != null)
                   .cast<int>()
                   .toSet();
@@ -334,69 +314,48 @@ WHERE TRANSACTION_ID = $transactionId
               );
 
               final splitwiseTransactionId =
-                  splitwiseResponse['expenses']?[0]?['id']?.toString() ??
-                      splitwiseResponse['id']?.toString();
+                  _splitwiseExpenseId(splitwiseResponse);
 
               if (splitwiseTransactionId != null) {
-                final userMapping = await _createSplitwiseToDbMapping(service);
-                final dummyTxId = await _insertDummyTransaction(
+                await _recordSplitwiseShares(
                   service: service,
+                  splitwiseTransactionId: splitwiseTransactionId,
+                  transactionId: transactionId,
+                  splitwiseUserIds: splitwiseUserIds,
+                  customAmounts: splitPayload.customAmounts,
                   epochTime: epochTime,
                   description: description,
                   categoryId: categoryId,
                   subCategoryId: subCategoryId,
                 );
-
-                for (final userId in splitwiseUserIds) {
-                  if (_isCurrentUser(userId)) {
-                    continue;
-                  }
-
-                  final dbFriendId = userMapping[userId];
-                  if (dbFriendId == null) {
-                    continue;
-                  }
-
-                  final splitAmount = splitPayload.customAmounts[userId];
-                  if (splitAmount == null) {
-                    throw StateError('Custom amount not found for user $userId');
-                  }
-
-                  await _insertSplitwiseTransaction(
-                    service: service,
-                    splitwiseTransactionId: splitwiseTransactionId,
-                    transactionId: transactionId,
-                    friendId: dbFriendId,
-                    splitAmount: splitAmount,
-                    splitedTransactionId: dummyTxId,
-                  );
-                }
               }
             }
           }
 
+          // The form shows the expense's current charges, so the saved value
+          // replaces them instead of adding another charges row.
+          await service.executeWriteQuery(
+            'DELETE FROM Transactions WHERE NOTES = :note',
+            {'note': chargesNote(transactionId)},
+          );
           if (charges > 0) {
             final chargesCategory = await _getChargesCategoryIds(service);
             await _insertExpenseTransaction(
               service: service,
               amount: charges,
               epochTime: epochTime,
-              description: 'Charges for $id',
+              description: chargesNote(transactionId),
               accountId: parsedAccount.id,
               categoryId: chargesCategory.categoryId,
               subCategoryId: chargesCategory.subCategoryId,
             );
           }
 
-          await service.executeWriteQuery('COMMIT');
-          return {
+          return <String, dynamic>{
             'success': true,
             'message': 'Expense updated successfully.',
           };
-        } catch (error) {
-          await service.executeWriteQuery('ROLLBACK');
-          rethrow;
-        }
+        });
       } finally {
         await service.disconnect();
       }
@@ -484,7 +443,7 @@ WHERE SPLITWISE_FRIEND_ID IS NOT NULL
     for (final row in rows) {
       final rowMap = Map<String, dynamic>.from(row as Map);
       final splitwiseId = rowMap['SPLITWISE_FRIEND_ID']?.toString();
-      final dbId = _toInt(rowMap['ID']);
+      final dbId = parseInt(rowMap['ID']);
       if (splitwiseId != null && splitwiseId.isNotEmpty && dbId != null) {
         mapping[splitwiseId] = dbId;
       }
@@ -527,8 +486,8 @@ INSERT INTO Transactions (
         'notes': (description ?? '').trim(),
         'amount': amount,
         'fromAccountId': accountId,
-        'categoryId': _parseNullableInt(categoryId),
-        'subCategoryId': _parseNullableInt(subCategoryId),
+        'categoryId': parseOptionalInt(categoryId),
+        'subCategoryId': parseOptionalInt(subCategoryId),
         'transactionType': _transactionTypeExpense,
       },
     );
@@ -566,8 +525,8 @@ INSERT INTO Transactions (
       {
         'date': epochTime,
         'notes': (description ?? '').trim(),
-        'categoryId': _parseNullableInt(categoryId),
-        'subCategoryId': _parseNullableInt(subCategoryId),
+        'categoryId': parseOptionalInt(categoryId),
+        'subCategoryId': parseOptionalInt(subCategoryId),
         'transactionType': _transactionTypeExpense,
       },
     );
@@ -611,6 +570,135 @@ INSERT INTO SplitwiseTransactions (
     );
   }
 
+  /// Splitwise expense id from a create_expense response.
+  static String? _splitwiseExpenseId(Map<String, dynamic> response) =>
+      response['expenses']?[0]?['id']?.toString() ?? response['id']?.toString();
+
+  /// Records each friend's share of a Splitwise expense against
+  /// [transactionId], linked through a zero-amount placeholder transaction.
+  /// Friends not mapped in the database are skipped.
+  static Future<void> _recordSplitwiseShares({
+    required MySqlService service,
+    required String splitwiseTransactionId,
+    required int transactionId,
+    required List<String> splitwiseUserIds,
+    required Map<String, double> customAmounts,
+    required int epochTime,
+    required String? description,
+    required String? categoryId,
+    required String? subCategoryId,
+  }) async {
+    final userMapping = await _createSplitwiseToDbMapping(service);
+    final dummyTxId = await _insertDummyTransaction(
+      service: service,
+      epochTime: epochTime,
+      description: description,
+      categoryId: categoryId,
+      subCategoryId: subCategoryId,
+    );
+
+    for (final userId in splitwiseUserIds) {
+      if (_isCurrentUser(userId)) continue;
+
+      final dbFriendId = userMapping[userId];
+      if (dbFriendId == null) continue;
+
+      final splitAmount = customAmounts[userId];
+      if (splitAmount == null) {
+        throw StateError('Custom amount not found for user $userId');
+      }
+
+      await _insertSplitwiseTransaction(
+        service: service,
+        splitwiseTransactionId: splitwiseTransactionId,
+        transactionId: transactionId,
+        friendId: dbFriendId,
+        splitAmount: splitAmount,
+        splitedTransactionId: dummyTxId,
+      );
+    }
+  }
+
+  /// The combined reward cap [capId] is linked to, with the reward rows of
+  /// all its linked caps; null when the cap is not part of a combined cap.
+  static Future<CombinedRewardCapLimit?> loadCombinedRewardCapLimit(
+    MySqlService service,
+    int capId,
+  ) async {
+    final capResult = await service.executeReadQuery('''
+SELECT ccr.ID, ccr.NAME, ccr.COMBINED_REWARD_CAP, ccd.BILL_GENERATION_DATE
+FROM CreditCardCapDetails cap
+INNER JOIN CombinedCreditCardRewardDetails ccr
+  ON ccr.ID = cap.COMBINED_REWARD_CAP_ID
+INNER JOIN CreditCardDetails ccd ON ccd.CREDIT_CARD_ID = ccr.CREDIT_CARD_ID
+WHERE cap.ID = :capId
+''', {'capId': capId});
+    final capRows = capResult['rows'] as List? ?? const <dynamic>[];
+    if (capRows.isEmpty) return null;
+    final combined = Map<String, dynamic>.from(capRows.first as Map);
+    final combinedId = parseInt(combined['ID'])!;
+
+    // One row per (transaction, cap) as elsewhere, then summed per transaction.
+    final rowResult = await service.executeReadQuery('''
+SELECT x.TRANSACTION_ID, MAX(x.DATE) AS DATE, SUM(x.REWARDS) AS REWARDS
+FROM (
+  SELECT cct.TRANSACTION_ID, cct.CAP_ID,
+         MAX(t.DATE) AS DATE, MAX(cct.REWARDS) AS REWARDS
+  FROM CreditCardTransactions cct
+  INNER JOIN CreditCardCapDetails cap ON cap.ID = cct.CAP_ID
+  INNER JOIN Transactions t ON t.ID = cct.TRANSACTION_ID
+  WHERE cap.COMBINED_REWARD_CAP_ID = :combinedId
+  GROUP BY cct.TRANSACTION_ID, cct.CAP_ID
+) x
+GROUP BY x.TRANSACTION_ID
+''', {'combinedId': combinedId});
+
+    return CombinedRewardCapLimit(
+      id: combinedId,
+      name: combined['NAME']?.toString() ?? '',
+      limit: parseDouble(combined['COMBINED_REWARD_CAP']),
+      billDay: parseInt(combined['BILL_GENERATION_DATE']),
+      rows: [
+        for (final row in rowResult['rows'] as List? ?? const <dynamic>[])
+          () {
+            final map = Map<String, dynamic>.from(row as Map);
+            return CombinedCapRewardRow(
+              transactionId: parseInt(map['TRANSACTION_ID']) ?? 0,
+              dateMs: parseDouble(map['DATE']).toInt(),
+              rewards: parseDouble(map['REWARDS']),
+            );
+          }(),
+      ],
+    );
+  }
+
+  /// Applies the combined reward cap of [capId] (if any) to [calculated]
+  /// points of [transactionId]: 0 once the statement's combined limit is
+  /// used up, or only what is left of it. Returns the note to store.
+  static Future<({int rewards, String? note})> applyCombinedRewardCap({
+    required MySqlService service,
+    required int transactionId,
+    required int capId,
+    required int calculated,
+  }) async {
+    final limit = await loadCombinedRewardCapLimit(service, capId);
+    if (limit == null) return (rewards: calculated, note: null);
+    final dateResult = await service.executeReadQuery(
+      'SELECT DATE FROM Transactions WHERE ID = :id',
+      {'id': transactionId},
+    );
+    final dateRows = dateResult['rows'] as List? ?? const <dynamic>[];
+    if (dateRows.isEmpty) return (rewards: calculated, note: null);
+    final dateMs =
+        parseDouble(Map<String, dynamic>.from(dateRows.first as Map)['DATE'])
+            .toInt();
+    return limit.apply(
+      calculated: calculated,
+      transactionId: transactionId,
+      dateMs: dateMs,
+    );
+  }
+
   static Future<void> createCreditCardTransaction({
     required MySqlService service,
     required int transactionId,
@@ -618,15 +706,11 @@ INSERT INTO SplitwiseTransactions (
     required String capId,
     required double amount,
     String? mccCodeId,
+    String? mccLocationId,
   }) async {
-    final parsedCreditCardId = int.tryParse(creditCardId);
-    final parsedCapId = int.tryParse(capId);
-    if (parsedCreditCardId == null || parsedCreditCardId <= 0) {
-      throw ArgumentError('Invalid creditCardId: $creditCardId');
-    }
-    if (parsedCapId == null || parsedCapId <= 0) {
-      throw ArgumentError('Invalid capId: $capId');
-    }
+    final parsedCreditCardId =
+        requirePositiveId(creditCardId, name: 'creditCardId');
+    final parsedCapId = requirePositiveId(capId, name: 'capId');
 
     final capRowsResult = await service.executeReadQuery(
       'SELECT CAP_PERCENTAGE, REWARD_PER_AMOUNT FROM CreditCardCapDetails WHERE ID = $parsedCapId',
@@ -640,13 +724,38 @@ INSERT INTO SplitwiseTransactions (
     }
 
     final rowMap = Map<String, dynamic>.from(rows.first as Map);
-    final capPercentage = _toDouble(rowMap['CAP_PERCENTAGE']);
-    final rewardPerAmount = _toDouble(rowMap['REWARD_PER_AMOUNT']);
-    final rewards = calculateRewardPoints(
-      amount: amount,
-      capPercentage: capPercentage,
-      rewardPerAmount: rewardPerAmount,
+    final capPercentage = parseDouble(rowMap['CAP_PERCENTAGE']);
+    final rewardPerAmount = parseDouble(rowMap['REWARD_PER_AMOUNT']);
+    final capped = await applyCombinedRewardCap(
+      service: service,
+      transactionId: transactionId,
+      capId: parsedCapId,
+      calculated: calculateRewardPoints(
+        amount: amount,
+        capPercentage: capPercentage,
+        rewardPerAmount: rewardPerAmount,
+      ),
     );
+    final rewards = capped.rewards;
+
+    // A selected location decides the MCC; mccCodeId is only a fallback for
+    // older transactions that have an MCC but no location.
+    final mccLocation = parseOptionalInt(mccLocationId);
+    var mccId = parseOptionalInt(mccCodeId);
+    if (mccLocation != null) {
+      final locationResult = await service.executeReadQuery(
+        'SELECT MCC_ID FROM MCCLocationDetails WHERE ID = :id',
+        {'id': mccLocation},
+      );
+      final locationRows = locationResult['rows'] as List? ?? const [];
+      if (locationRows.isEmpty) {
+        throw ArgumentError('MCC location not found: $mccLocation');
+      }
+      mccId = parseOptionalInt(
+        Map<String, dynamic>.from(locationRows.first as Map)['MCC_ID']
+            ?.toString(),
+      );
+    }
 
     await service.executeWriteQuery(
       '''
@@ -655,13 +764,17 @@ INSERT INTO CreditCardTransactions (
     CREDIT_CARD_ID,
     CAP_ID,
     REWARDS,
-    MCC_ID
+    MCC_ID,
+    MCC_LOCATION_ID,
+    NOTES
 ) VALUES (
     :transactionId,
     :creditCardId,
     :capId,
     :rewards,
-    :mccId
+    :mccId,
+    :mccLocationId,
+    :notes
 )
 ''',
       {
@@ -669,7 +782,9 @@ INSERT INTO CreditCardTransactions (
         'creditCardId': parsedCreditCardId,
         'capId': parsedCapId,
         'rewards': rewards,
-        'mccId': _parseMccId(mccCodeId),
+        'mccId': mccId,
+        'mccLocationId': mccLocation,
+        'notes': capped.note,
       },
     );
 
@@ -688,7 +803,7 @@ INSERT INTO CreditCardTransactions (
       throw StateError('Charges category not found in database');
     }
 
-    final catId = _toInt(Map<String, dynamic>.from(catRows.first as Map)['ID']);
+    final catId = parseInt(Map<String, dynamic>.from(catRows.first as Map)['ID']);
     if (catId == null) {
       throw StateError('Charges category id is invalid');
     }
@@ -699,7 +814,7 @@ INSERT INTO CreditCardTransactions (
     final subRows = (subResult['rows'] as List? ?? const <dynamic>[]);
     final subId = subRows.isEmpty
         ? null
-        : _toInt(Map<String, dynamic>.from(subRows.first as Map)['ID']);
+        : parseInt(Map<String, dynamic>.from(subRows.first as Map)['ID']);
 
     return _ChargesCategoryIds(categoryId: catId.toString(), subCategoryId: subId?.toString());
   }
@@ -715,7 +830,7 @@ INSERT INTO CreditCardTransactions (
     }
 
     final rowMap = Map<String, dynamic>.from(rows.first as Map);
-    final insertedId = _toInt(rowMap['id'] ?? rowMap['ID']);
+    final insertedId = parseInt(rowMap['id'] ?? rowMap['ID']);
     if (insertedId == null || insertedId <= 0) {
       throw StateError('Unable to resolve inserted id from MySQL');
     }
@@ -753,9 +868,9 @@ INSERT INTO CreditCardTransactions (
         perUser.add((cents / 100).toStringAsFixed(2));
       }
 
-      fields['users__0__user_id'] = _currentUserId;
+      fields['users__0__user_id'] = splitwiseCurrentUserId;
       fields['users__0__paid_share'] = amount.toString();
-      final currentUserIndex = userIds.indexOf(_currentUserId);
+      final currentUserIndex = userIds.indexOf(splitwiseCurrentUserId);
       if (currentUserIndex != -1) {
         fields['users__0__owed_share'] = perUser[currentUserIndex];
       }
@@ -772,9 +887,9 @@ INSERT INTO CreditCardTransactions (
       }
     } else {
       var userIndex = 0;
-      fields['users__${userIndex}__user_id'] = _currentUserId;
+      fields['users__${userIndex}__user_id'] = splitwiseCurrentUserId;
       fields['users__${userIndex}__paid_share'] = amount.toString();
-      final currentOwed = customAmounts[_currentUserId] ?? 0;
+      final currentOwed = customAmounts[splitwiseCurrentUserId] ?? 0;
       fields['users__${userIndex}__owed_share'] = currentOwed.toStringAsFixed(2);
       userIndex++;
 
@@ -797,12 +912,12 @@ INSERT INTO CreditCardTransactions (
         .join('&');
 
     final response = await SplitwiseSessionService.instance.post(
-      Uri.parse('https://secure.splitwise.com/api/v3.0/create_expense'),
+      Uri.parse('${splitwiseApiBase}create_expense'),
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body,
-      reauthenticate: reauthenticate ?? _missingSplitwiseReauthentication,
+      reauthenticate: reauthenticate ?? missingSplitwiseReauthentication,
     );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -828,10 +943,8 @@ INSERT INTO CreditCardTransactions (
     Future<void> Function()? reauthenticate,
   }) async {
     final response = await SplitwiseSessionService.instance.post(
-      Uri.parse(
-        'https://secure.splitwise.com/api/v3.0/delete_expense/$splitwiseTransactionId',
-      ),
-      reauthenticate: reauthenticate ?? _missingSplitwiseReauthentication,
+      Uri.parse('${splitwiseApiBase}delete_expense/$splitwiseTransactionId'),
+      reauthenticate: reauthenticate ?? missingSplitwiseReauthentication,
     );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -840,52 +953,8 @@ INSERT INTO CreditCardTransactions (
     }
   }
 
-  static String get _currentUserId =>
-      (dotenv.env['SPLITWISE_CURRENT_USER_ID'] ?? '57391213').trim();
-
   static bool _isCurrentUser(String userId) {
-    return userId.trim() == _currentUserId;
-  }
-
-  static Future<void> _missingSplitwiseReauthentication() {
-    throw StateError('Splitwise session expired. Please sign in again.');
-  }
-
-  static int? _parseNullableInt(String? value) {
-    if (value == null || value.trim().isEmpty) {
-      return null;
-    }
-    return int.tryParse(value);
-  }
-
-  static int? _parseMccId(String? value) {
-    if (value == null || value.trim().isEmpty) {
-      return null;
-    }
-    return int.tryParse(value);
-  }
-
-  static int? _toInt(dynamic value) {
-    if (value == null) {
-      return null;
-    }
-    if (value is int) {
-      return value;
-    }
-    if (value is num) {
-      return value.toInt();
-    }
-    return int.tryParse(value.toString());
-  }
-
-  static double _toDouble(dynamic value) {
-    if (value == null) {
-      return 0;
-    }
-    if (value is num) {
-      return value.toDouble();
-    }
-    return double.tryParse(value.toString()) ?? 0;
+    return userId.trim() == splitwiseCurrentUserId;
   }
 }
 

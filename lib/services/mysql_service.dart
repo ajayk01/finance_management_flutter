@@ -210,6 +210,21 @@ class MySqlService {
 
   Future<void> disconnect() async => invalidateConnection();
 
+  /// Runs [body] between START TRANSACTION and COMMIT on this (shared)
+  /// connection, rolling back and rethrowing on error. Use [runTransaction]
+  /// instead when the work must be isolated on its own connection.
+  Future<T> inTransaction<T>(Future<T> Function() body) async {
+    await executeWriteQuery('START TRANSACTION');
+    try {
+      final result = await body();
+      await executeWriteQuery('COMMIT');
+      return result;
+    } catch (_) {
+      await executeWriteQuery('ROLLBACK');
+      rethrow;
+    }
+  }
+
   Future<void> runTransaction(
     MySqlConfig config,
     Future<void> Function(SqlTransaction) action,

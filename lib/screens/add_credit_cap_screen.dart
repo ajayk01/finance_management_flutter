@@ -34,8 +34,13 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
   CreditCardAccount? _selectedCard;
   bool _loading = true;
   bool _submitting = false;
+  bool _isBaseRewardCap = false;
+  bool _isCombinedRewardCap = false;
+  bool _loadingCombined = false;
+  CombinedRewardCap? _selectedCombined;
 
   List<CreditCardAccount> _creditCards = [];
+  List<CombinedRewardCap> _combinedCaps = [];
 
   @override
   void initState() {
@@ -59,6 +64,36 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
         _creditCards = _cache.activeCreditCardAccounts;
         _loading = false;
       });
+    }
+  }
+
+  /// Loads the selected card's combined reward caps. Re-run when the card or
+  /// the "combined" toggle changes, so caps added in another tab show up.
+  Future<void> _loadCombinedCaps() async {
+    final card = _selectedCard;
+    setState(() {
+      _combinedCaps = [];
+      _selectedCombined = null;
+      _loadingCombined = card != null;
+    });
+    if (card == null) return;
+    try {
+      final caps = await DirectSqlService.getCombinedRewardCaps(card.id);
+      if (!mounted || _selectedCard != card) return;
+      setState(() => _combinedCaps = caps);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to load combined reward caps: $e'),
+            backgroundColor: const Color(0xFFEF4444),
+          ),
+        );
+      }
+    } finally {
+      if (mounted && _selectedCard == card) {
+        setState(() => _loadingCombined = false);
+      }
     }
   }
 
@@ -90,6 +125,9 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
         capTotalAmount: totalAmount,
         capPercentage: percentage,
         rewardPerAmount: rewardPer,
+        isBaseRewardCap: _isBaseRewardCap,
+        combinedRewardCapId:
+            _isCombinedRewardCap ? _selectedCombined!.id : null,
       );
 
       // Refresh the cache to pick up the new cap in other screens
@@ -164,7 +202,10 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
                                       fontSize: 15, color: Color(0xFF1E293B))),
                             ))
                         .toList(),
-                onChanged: (v) => setState(() => _selectedCard = v),
+                onChanged: (v) {
+                  setState(() => _selectedCard = v);
+                  if (_isCombinedRewardCap) _loadCombinedCaps();
+                },
                 icon: Icon(Icons.keyboard_arrow_down,
                     color: Colors.grey.shade500),
               ),
@@ -232,6 +273,61 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
                   return null;
                 },
               ),
+              const SizedBox(height: 12),
+              _buildSwitch(
+                title: 'Base Reward Cap',
+                subtitle: 'Default earn rate for spends no other cap covers',
+                value: _isBaseRewardCap,
+                onChanged: (v) => setState(() => _isBaseRewardCap = v),
+              ),
+              _buildSwitch(
+                title: 'Part of a Combined Reward Cap',
+                subtitle: 'Shares its reward limit with other caps of this card',
+                value: _isCombinedRewardCap,
+                onChanged: (v) {
+                  setState(() => _isCombinedRewardCap = v);
+                  if (v) _loadCombinedCaps();
+                },
+              ),
+              if (_isCombinedRewardCap) ...[
+                const SizedBox(height: 8),
+                _buildLabel('Combined Reward Cap'),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<CombinedRewardCap>(
+                  key: ValueKey(
+                      '${_selectedCard?.id}-${_combinedCaps.length}'),
+                  value: _selectedCombined,
+                  isExpanded: true,
+                  decoration: _inputDecoration(hint: ''),
+                  hint: Text(
+                    _selectedCard == null
+                        ? 'Select a card first'
+                        : _loadingCombined
+                            ? 'Loading...'
+                            : _combinedCaps.isEmpty
+                                ? 'No combined caps for this card'
+                                : 'Select a combined cap',
+                    style: TextStyle(color: Colors.grey.shade400),
+                  ),
+                  validator: (v) => _isCombinedRewardCap && v == null
+                      ? 'Select a combined reward cap'
+                      : null,
+                  items: _combinedCaps
+                      .map((c) => DropdownMenuItem(
+                            value: c,
+                            child: Text(
+                              '${c.name} (cap ${c.combinedRewardCap.toStringAsFixed(0)})',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 15, color: Color(0xFF1E293B)),
+                            ),
+                          ))
+                      .toList(),
+                  onChanged: (v) => setState(() => _selectedCombined = v),
+                  icon: Icon(Icons.keyboard_arrow_down,
+                      color: Colors.grey.shade500),
+                ),
+              ],
               const SizedBox(height: 24),
               _buildButtons(),
             ],
@@ -258,6 +354,22 @@ class _AddCreditCapSheetState extends State<AddCreditCapSheet> {
           child: Icon(Icons.close, color: Colors.grey.shade500, size: 22),
         ),
       ],
+    );
+  }
+
+  Widget _buildSwitch({
+    required String title,
+    required String subtitle,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: _buildLabel(title),
+      subtitle: Text(subtitle,
+          style: TextStyle(fontSize: 12, color: Colors.grey.shade500)),
+      value: value,
+      onChanged: _submitting ? null : onChanged,
     );
   }
 

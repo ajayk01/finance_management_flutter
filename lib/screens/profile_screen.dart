@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'add_account_screen.dart';
 import 'add_category_screen.dart';
+import 'add_combined_reward_cap_screen.dart';
 import 'add_credit_cap_screen.dart';
 import 'add_subcategory_screen.dart';
 import 'analytics_screen.dart';
@@ -10,6 +11,7 @@ import 'pay_cc_bill_screen.dart';
 import 'splitwise_screen.dart';
 import 'unaudited_expense_screen.dart';
 import 'mcc_code_screen.dart';
+import 'mcc_location_screen.dart';
 import 'reward_redemption_setup_screen.dart';
 import 'credit_card_details_screen.dart';
 import 'recalculate_rewards_screen.dart';
@@ -118,6 +120,11 @@ class ProfileScreen extends StatelessWidget {
               onTap: () => AddCreditCapSheet.show(context),
             ),
             _buildOptionTile(
+              icon: Icons.join_full_outlined,
+              title: 'Add Combined Reward Cap',
+              onTap: () => AddCombinedRewardCapSheet.show(context),
+            ),
+            _buildOptionTile(
               icon: Icons.payment_rounded,
               title: 'Pay CC Bill',
               onTap: () => PayCcBillSheet.show(context),
@@ -149,6 +156,16 @@ class ProfileScreen extends StatelessWidget {
                 Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const MCCCodeScreen()),
+                );
+              },
+            ),
+            _buildOptionTile(
+              icon: Icons.place_outlined,
+              title: 'MCC Locations',
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const MCCLocationScreen()),
                 );
               },
             ),

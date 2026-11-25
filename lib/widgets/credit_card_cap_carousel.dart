@@ -60,7 +60,9 @@ class _CreditCardCapCarouselState extends State<CreditCardCapCarousel> {
           )
         else
           SizedBox(
-            height: widget.showConfiguration ? 320 : 220,
+            // Extra room for the shared-limit box of combined caps.
+            height: (widget.showConfiguration ? 320 : 220) +
+                (caps.any((cap) => cap.isCombinedRewardCap) ? 100 : 0),
             child: PageView.builder(
               key: ValueKey(_pageKey(caps)),
               physics: const BouncingScrollPhysics(),
@@ -190,34 +192,34 @@ class _CreditCardCapOverview extends StatelessWidget {
                   spacing: 12,
                   runSpacing: 12,
                   children: [
-                    _Metric(
+                    MetricTile(
                         label: 'Reward cap',
                         amount: rewardCap,
                         color: const Color(0xFF1E293B),
                         width: itemWidth,
                         isCurrency: false),
                     if (showStatementMetrics)
-                      _Metric(
+                      MetricTile(
                           label: 'Statement spend',
                           amount: statementSpend,
                           color: const Color(0xFF2563EB),
                           width: itemWidth),
                     if (showStatementMetrics)
-                      _Metric(
+                      MetricTile(
                           label: 'Rewards remaining',
                           amount: remainingAmount.toDouble(),
                           color: const Color(0xFF16A34A),
                           width: itemWidth,
                           isCurrency: false),
                     if (showStatementMetrics)
-                      _Metric(
+                      MetricTile(
                           label: 'Statement rewards',
                           amount: rewards,
                           color: const Color(0xFFF59E0B),
                           width: itemWidth,
                           isCurrency: false),
                     if (showConfiguration) ...[
-                      _Metric(
+                      MetricTile(
                         label: 'Cap percentage',
                         amount: cap.capPercentage,
                         color: const Color(0xFF7C3AED),
@@ -225,7 +227,7 @@ class _CreditCardCapOverview extends StatelessWidget {
                         isCurrency: false,
                         suffix: '%',
                       ),
-                      _Metric(
+                      MetricTile(
                         label: 'Reward per amount',
                         amount: cap.rewardPerAmount,
                         color: const Color(0xFF2563EB),
@@ -236,6 +238,13 @@ class _CreditCardCapOverview extends StatelessWidget {
                 );
               },
             ),
+            if (cap.isCombinedRewardCap) ...[
+              const SizedBox(height: 14),
+              _CombinedCapUsage(
+                cap: cap,
+                showStatementMetrics: showStatementMetrics,
+              ),
+            ],
             if (showConfiguration) ...[
               const SizedBox(height: 12),
               Text(
@@ -257,8 +266,89 @@ class _CreditCardCapOverview extends StatelessWidget {
   }
 }
 
-class _Metric extends StatelessWidget {
-  const _Metric({
+/// Shared limit of the combined reward cap a cap is linked to: points all
+/// linked caps earned this statement against the combined limit.
+class _CombinedCapUsage extends StatelessWidget {
+  const _CombinedCapUsage({
+    required this.cap,
+    required this.showStatementMetrics,
+  });
+
+  final CreditCardCap cap;
+  final bool showStatementMetrics;
+
+  @override
+  Widget build(BuildContext context) {
+    final limit = cap.combinedRewardCapTotal;
+    final used = cap.combinedCurrentAmount;
+    final reached = limit > 0 && used >= limit;
+    final color = reached ? const Color(0xFFEF4444) : const Color(0xFF7C3AED);
+    final name = cap.combinedRewardCapName.isEmpty
+        ? 'Combined reward cap'
+        : cap.combinedRewardCapName;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF5F3FF),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.join_full_outlined, size: 16, color: color),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text('Shared: $name',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF1E293B))),
+              ),
+              Text('${limit.toStringAsFixed(0)} pts limit',
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+            ],
+          ),
+          if (showStatementMetrics) ...[
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: limit <= 0 ? 0 : (used / limit).clamp(0.0, 1.0),
+                minHeight: 6,
+                backgroundColor: const Color(0xFFE5E7EB),
+                valueColor: AlwaysStoppedAnimation(color),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              reached
+                  ? 'Limit reached: ${used.toStringAsFixed(0)} pts this '
+                      'statement. Linked caps earn 0 until the next statement.'
+                  : '${used.toStringAsFixed(0)} used · '
+                      '${(limit - used).toStringAsFixed(0)} left this statement '
+                      '(all linked caps)',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: reached ? FontWeight.w700 : FontWeight.w400,
+                color: reached ? color : Colors.grey.shade600,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Small label + bold value tile used in card and cap overviews.
+class MetricTile extends StatelessWidget {
+  const MetricTile({
+    super.key,
     required this.label,
     required this.amount,
     required this.color,
