@@ -138,7 +138,7 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
 
   double get _totalInvested => _accounts.fold<double>(
         0,
-        (sum, account) => sum + account.totalInvested - account.totalWithdraw,
+        (sum, account) => sum + account.currentInvested,
       );
 
   double get _totalCurrentValue =>
@@ -619,7 +619,7 @@ class _InvestmentScreenState extends State<InvestmentScreen> {
   Widget _buildTableRow(InvestmentAccount account) {
     final xirrColor =
         account.xirr >= 0 ? const Color(0xFF22C55E) : const Color(0xFFEF4444);
-    final netInvestment = account.totalInvested - account.totalWithdraw;
+    final netInvestment = account.currentInvested;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,

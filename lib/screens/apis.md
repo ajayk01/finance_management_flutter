@@ -61,7 +61,7 @@
 {
   "bankAccounts": [{ "id": "", "name": "", "currentBalance": 0, "initialBalance": 0, "isActive": true, "logo": "" }],
   "creditCardAccounts": [{ "id": "", "name": "", "usedAmount": 0, "totalLimit": 0, "availableCredit": 0, "rewardPoints": 0 }],
-  "investmentAccounts": [{ "id": "", "name": "", "totalInvested": 0, "totalWithdraw": 0, "currentValue": 0, "xirr": 0 }]
+  "investmentAccounts": [{ "id": "", "name": "", "totalInvested": 0, "totalWithdraw": 0, "currentInvested": 0, "currentValue": 0, "xirr": 0 }]
 }
 ```
 
@@ -414,10 +414,19 @@
   "caps": [{
     "id": "", "creditCardId": "", "capName": "", "capTotalAmount": 0,
     "capPercentage": 0, "capCurrentAmount": 0, "remainingAmount": 0,
-    "totalRewards": 0, "rewardPerAmount": 0
+    "totalRewards": 0, "rewardPerAmount": 0, "isBaseRewardCap": false,
+    "combinedRewardCapId": null, "combinedRewardCapName": "",
+    "combinedRewardCapTotal": 0, "combinedCurrentAmount": 0
   }]
 }
 ```
+
+`combinedRewardCapId` is set when the cap shares a combined reward cap
+(`CombinedCreditCardRewardDetails`). `combinedCurrentAmount` is the points all
+linked caps earned this statement; `remainingAmount` is the smaller of the
+cap's own and the combined limit's remaining points. Once the combined limit is
+used up, new transactions on linked caps earn 0 points and the reason is stored
+in `CreditCardTransactions.NOTES`.
 
 ### POST — Create a new credit card cap
 

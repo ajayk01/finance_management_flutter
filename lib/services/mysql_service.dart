@@ -629,7 +629,23 @@ class MySqlService {
           continue;
         }
 
-        final columnNames = rowsResult.cols
+        // MySQL rejects explicit values for generated columns on INSERT, so
+        // leave them out of the dump; they are recomputed on restore.
+        final generatedResult = await conn.execute(
+          "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
+          "WHERE TABLE_SCHEMA = DATABASE() "
+          "AND TABLE_NAME = '${tableName.replaceAll("'", "''")}' "
+          "AND EXTRA LIKE '%GENERATED%'",
+        );
+        final generatedColumns = {
+          for (final row in generatedResult.rows)
+            row.colAt(0)?.toString() ?? '',
+        };
+        final dumpCols = rowsResult.cols
+            .where((col) => !generatedColumns.contains(col.name))
+            .toList();
+
+        final columnNames = dumpCols
             .map((col) => '`${_escapeIdentifier(col.name)}`')
             .join(', ');
 
@@ -640,7 +656,7 @@ class MySqlService {
         final rowLines = <String>[];
         for (final row in rowsResult.rows) {
           final rowMap = _rowToMap(rowsResult, row);
-          final values = rowsResult.cols
+          final values = dumpCols
               .map((col) => _toSqlLiteral(rowMap[col.name]))
               .join(', ');
           rowLines.add('($values)');

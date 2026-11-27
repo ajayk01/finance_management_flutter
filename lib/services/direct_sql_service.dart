@@ -1521,6 +1521,181 @@ ORDER BY MCC_CODE ASC
     await service.executeWriteQuery(sql, {'id': id});
   }
 
+  /// All IRCTC bookings with their passengers, ordered by journey.
+  static Future<List<IrctcBooking>> getIrctcBookings() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT
+    b.PNR, b.PURPOSE, b.BOOKING_DATE, b.JOURNEY_DATE,
+    b.EXPENSE_TRANSCATION_ID, b.TRAIN_NO, b.TRAIN_NAME,
+    b.DEPARTURE_STN, b.DEPARTURE_TIME, b.ARRIVAL_STN, b.ARRIVAL_TIME,
+    b.CHART_PREPARED,
+    p.ID AS PASSENGER_ID, p.PASSENGER_NAME, p.STATUS, p.COACH, p.SEAT_NUMBER
+FROM IRCTCPNRDetails b
+LEFT JOIN PNRDetails p ON p.PNR = b.PNR
+ORDER BY COALESCE(b.DEPARTURE_TIME, b.JOURNEY_DATE), b.PNR, p.ID
+''');
+
+    DateTime? epoch(dynamic v) {
+      if (v == null) return null;
+      final ms = parseDouble(v).round();
+      return ms > 0 ? DateTime.fromMillisecondsSinceEpoch(ms) : null;
+    }
+
+    String? text(dynamic v) {
+      final s = v?.toString().trim() ?? '';
+      return s.isEmpty ? null : s;
+    }
+
+    final bookings = <String, IrctcBooking>{};
+    final passengers = <String, List<PnrPassenger>>{};
+    for (final row in result['rows'] as List? ?? const []) {
+      final map = Map<String, dynamic>.from(row as Map);
+      final pnr = map['PNR'].toString();
+      bookings.putIfAbsent(pnr, () {
+        final trainNo = map['TRAIN_NO'];
+        return IrctcBooking(
+          pnr: pnr,
+          purpose: text(map['PURPOSE']),
+          bookingDate: epoch(map['BOOKING_DATE']),
+          journeyDate: epoch(map['JOURNEY_DATE']),
+          expenseTransactionId: text(map['EXPENSE_TRANSCATION_ID']),
+          trainNo: trainNo == null ? null : parseDouble(trainNo).round(),
+          trainName: text(map['TRAIN_NAME']),
+          departureStation: text(map['DEPARTURE_STN']),
+          departureTime: epoch(map['DEPARTURE_TIME']),
+          arrivalStation: text(map['ARRIVAL_STN']),
+          arrivalTime: epoch(map['ARRIVAL_TIME']),
+          chartPrepared: parseDouble(map['CHART_PREPARED']).round() == 1,
+        );
+      });
+      final list = passengers.putIfAbsent(pnr, () => []);
+      if (map['PASSENGER_ID'] != null) {
+        list.add(PnrPassenger(
+          id: map['PASSENGER_ID'].toString(),
+          name: map['PASSENGER_NAME']?.toString() ?? '',
+          status: map['STATUS']?.toString() ?? '',
+          coach: text(map['COACH']),
+          seatNumber: text(map['SEAT_NUMBER']),
+        ));
+      }
+    }
+
+    return bookings.values
+        .map((b) => IrctcBooking(
+              pnr: b.pnr,
+              purpose: b.purpose,
+              bookingDate: b.bookingDate,
+              journeyDate: b.journeyDate,
+              expenseTransactionId: b.expenseTransactionId,
+              trainNo: b.trainNo,
+              trainName: b.trainName,
+              departureStation: b.departureStation,
+              departureTime: b.departureTime,
+              arrivalStation: b.arrivalStation,
+              arrivalTime: b.arrivalTime,
+              chartPrepared: b.chartPrepared,
+              passengers: passengers[b.pnr] ?? const [],
+            ))
+        .toList();
+  }
+
+  /// Inserts a booking and its passengers, or, when [originalPnr] is given,
+  /// updates that booking (PNR may change) and replaces its passengers.
+  static Future<void> saveIrctcBooking(
+    IrctcBooking booking, {
+    String? originalPnr,
+  }) async {
+    final pnr = booking.pnr.trim();
+    if (pnr.isEmpty) {
+      throw ArgumentError('PNR is required');
+    }
+    int? ms(DateTime? d) => d?.millisecondsSinceEpoch;
+    String? text(String? v) {
+      final t = v?.trim() ?? '';
+      return t.isEmpty ? null : t;
+    }
+
+    final params = <String, dynamic>{
+      'pnr': pnr,
+      'purpose': text(booking.purpose),
+      'bookingDate': ms(booking.bookingDate),
+      'journeyDate': ms(booking.journeyDate),
+      'expenseTxnId': parseOptionalInt(booking.expenseTransactionId),
+      'trainNo': booking.trainNo,
+      'trainName': text(booking.trainName),
+      'departureStn': text(booking.departureStation),
+      'departureTime': ms(booking.departureTime),
+      'arrivalStn': text(booking.arrivalStation),
+      'arrivalTime': ms(booking.arrivalTime),
+      'chartPrepared': booking.chartPrepared ? 1 : 0,
+    };
+
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    await service.inTransaction(() async {
+      if (originalPnr == null) {
+        await service.executeWriteQuery('''
+INSERT INTO IRCTCPNRDetails (
+    PNR, PURPOSE, BOOKING_DATE, JOURNEY_DATE, EXPENSE_TRANSCATION_ID,
+    TRAIN_NO, TRAIN_NAME, DEPARTURE_STN, DEPARTURE_TIME,
+    ARRIVAL_STN, ARRIVAL_TIME, CHART_PREPARED
+) VALUES (
+    :pnr, :purpose, :bookingDate, :journeyDate, :expenseTxnId,
+    :trainNo, :trainName, :departureStn, :departureTime,
+    :arrivalStn, :arrivalTime, :chartPrepared
+)
+''', params);
+      } else {
+        // PNRDetails.PNR follows a PNR change via ON UPDATE CASCADE.
+        await service.executeWriteQuery('''
+UPDATE IRCTCPNRDetails
+SET PNR = :pnr,
+    PURPOSE = :purpose,
+    BOOKING_DATE = :bookingDate,
+    JOURNEY_DATE = :journeyDate,
+    EXPENSE_TRANSCATION_ID = :expenseTxnId,
+    TRAIN_NO = :trainNo,
+    TRAIN_NAME = :trainName,
+    DEPARTURE_STN = :departureStn,
+    DEPARTURE_TIME = :departureTime,
+    ARRIVAL_STN = :arrivalStn,
+    ARRIVAL_TIME = :arrivalTime,
+    CHART_PREPARED = :chartPrepared
+WHERE PNR = :originalPnr
+''', {...params, 'originalPnr': originalPnr});
+        await service.executeWriteQuery(
+          'DELETE FROM PNRDetails WHERE PNR = :pnr',
+          {'pnr': pnr},
+        );
+      }
+
+      for (final p in booking.passengers) {
+        await service.executeWriteQuery('''
+INSERT INTO PNRDetails (PNR, PASSENGER_NAME, STATUS, COACH, SEAT_NUMBER)
+VALUES (:pnr, :name, :status, :coach, :seat)
+''', {
+          'pnr': pnr,
+          'name': p.name.trim(),
+          'status': p.status.trim().toUpperCase(),
+          'coach': text(p.coach)?.toUpperCase(),
+          'seat': text(p.seatNumber),
+        });
+      }
+    });
+  }
+
+  /// Deletes a booking; its passengers go with it (ON DELETE CASCADE).
+  static Future<void> deleteIrctcBooking(String pnr) async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    await service.executeWriteQuery(
+      'DELETE FROM IRCTCPNRDetails WHERE PNR = :pnr',
+      {'pnr': pnr},
+    );
+  }
+
   static Future<List<Map<String, dynamic>>> getAllMCCLocations() async {
     const sql = '''
 SELECT
@@ -2216,6 +2391,7 @@ SELECT
   ccd.TOTAL_LIMIT AS CREDIT_CARD_TOTAL_LIMIT,
   iad.TOTAL_INVESTED AS INVESTMENT_TOTAL_INVESTED,
   iad.TOTAL_WITHDRAW AS INVESTMENT_TOTAL_WITHDRAW,
+  iad.CURRENT_INVESTED AS INVESTMENT_CURRENT_INVESTED,
   iad.CURRENT_VALUE AS INVESTMENT_CURRENT_VALUE,
   iad.XIRR AS INVESTMENT_XIRR
 FROM Accounts a
@@ -2272,6 +2448,7 @@ WHERE a.IS_ACTIVE = 1
                 rowMap['CURRENT_BALANCE'],
             'currentValue': rowMap['INVESTMENT_CURRENT_VALUE'] ?? 0,
             'totalWithdraw': rowMap['INVESTMENT_TOTAL_WITHDRAW'] ?? 0,
+            'currentInvested': rowMap['INVESTMENT_CURRENT_INVESTED'],
             'xirr': rowMap['INVESTMENT_XIRR'] ?? 0,
             'isActive': true,
           }),

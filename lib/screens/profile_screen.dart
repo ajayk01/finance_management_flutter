@@ -12,6 +12,7 @@ import 'splitwise_screen.dart';
 import 'unaudited_expense_screen.dart';
 import 'mcc_code_screen.dart';
 import 'mcc_location_screen.dart';
+import 'my_bookings_screen.dart';
 import 'reward_redemption_setup_screen.dart';
 import 'credit_card_details_screen.dart';
 import 'recalculate_rewards_screen.dart';
@@ -166,6 +167,16 @@ class ProfileScreen extends StatelessWidget {
                 Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const MCCLocationScreen()),
+                );
+              },
+            ),
+            _buildOptionTile(
+              icon: Icons.train_outlined,
+              title: 'My Bookings',
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const MyBookingsScreen()),
                 );
               },
             ),

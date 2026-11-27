@@ -104,7 +104,7 @@ class _InvestmentTransactionsScreenState
         moneyIn += t.amount;
       }
     }
-    final net = moneyIn - moneyOut;
+    final invested = widget.account.currentInvested;
     final current = widget.account.currentValue;
 
     Widget stat(String label, String value, {Color color = _text}) => Expanded(
@@ -141,11 +141,11 @@ class _InvestmentTransactionsScreenState
           ]),
           const SizedBox(height: 12),
           Row(children: [
-            stat('Net (in - out)', formatINR(net, decimals: 0)),
+            stat('Current invested', formatINR(invested, decimals: 0)),
             stat(
               'Current value',
               formatINR(current, decimals: 0),
-              color: current >= net ? _green : _red,
+              color: current >= invested ? _green : _red,
             ),
           ]),
           const SizedBox(height: 12),

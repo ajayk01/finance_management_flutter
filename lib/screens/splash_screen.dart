@@ -63,9 +63,9 @@ class _SplashScreenState extends State<SplashScreen> {
         } else {
           // No pending notification, go to home screen normally
           // Auth continues in background
-          debugPrint('[SplashScreen] No pending notification, navigating to home...');
+          debugPrint('[SplashScreen] No pending notification, showing net worth...');
           if (mounted) {
-            Navigator.of(context).pushReplacementNamed('/home');
+            Navigator.of(context).pushReplacementNamed('/networth');
           }
           WidgetsBinding.instance.addPostFrameCallback((_) {
             NotificationService.instance.markNavigationReady();
@@ -78,7 +78,7 @@ class _SplashScreenState extends State<SplashScreen> {
       debugPrint('Initialization error: $e');
       // Still navigate even if initialization fails
       if (mounted) {
-        Navigator.of(context).pushReplacementNamed('/home');
+        Navigator.of(context).pushReplacementNamed('/networth');
       }
     }
   }

@@ -69,6 +69,10 @@ class InvestmentAccount {
   final String name;
   final double totalInvested;
   final double totalWithdraw;
+
+  /// InvestmentAccountDetails.CURRENT_INVESTED
+  /// (TOTAL_INVESTED - TOTAL_WITHDRAW, computed by MySQL).
+  final double currentInvested;
   final double currentValue;
   final double xirr;
   final bool isActive;
@@ -78,6 +82,7 @@ class InvestmentAccount {
     required this.name,
     this.totalInvested = 0,
     this.totalWithdraw = 0,
+    this.currentInvested = 0,
     this.currentValue = 0,
     this.xirr = 0,
     this.isActive = true,
@@ -89,10 +94,134 @@ class InvestmentAccount {
         name: json['name'] ?? '',
         totalInvested: parseDouble(json['totalInvested']),
         totalWithdraw: parseDouble(json['totalWithdraw']),
+        currentInvested: json['currentInvested'] != null
+            ? parseDouble(json['currentInvested'])
+            : parseDouble(json['totalInvested']) -
+                parseDouble(json['totalWithdraw']),
         currentValue: parseDouble(json['currentValue']),
         xirr: parseDouble(json['xirr']),
         isActive: json['isActive'] ?? true,
       );
+}
+
+// ─── IRCTC booking (IRCTCPNRDetails + PNRDetails) ─────────────
+class PnrPassenger {
+  final String id;
+  final String name;
+
+  /// CNF / WL / RAC / PQWL / RLWL / GNWL / CAN ...
+  final String status;
+  final String? coach;
+
+  /// Berth number when confirmed, else the WL/RAC number.
+  final String? seatNumber;
+
+  const PnrPassenger({
+    required this.id,
+    required this.name,
+    required this.status,
+    this.coach,
+    this.seatNumber,
+  });
+
+  String get statusUpper => status.trim().toUpperCase();
+  bool get isConfirmed => statusUpper == 'CNF' || statusUpper == 'CONFIRMED';
+  bool get isCancelled => statusUpper == 'CAN' || statusUpper == 'CANCELLED';
+  bool get isRac => statusUpper == 'RAC';
+  bool get isWaitlisted => statusUpper.contains('WL');
+
+  /// "Confirmed", "RAC 4", "Waiting List WL 12", "Cancelled".
+  String get statusLabel {
+    if (isConfirmed) return 'Confirmed';
+    if (isCancelled) return 'Cancelled';
+    final seat = seatNumber?.trim() ?? '';
+    // SEAT_NUMBER may hold "12" or already "WL12".
+    final number = seat.replaceFirst(RegExp(r'^[A-Za-z]+\s*'), '');
+    final code = number.isEmpty ? statusUpper : '$statusUpper $number';
+    return isWaitlisted ? 'Waiting List $code' : code;
+  }
+
+  /// Higher is worse; used to pick the status shown for a whole booking.
+  int get severity {
+    if (isConfirmed) return 0;
+    if (isRac) return 1;
+    if (isWaitlisted) return 2;
+    if (isCancelled) return -1;
+    return 1;
+  }
+}
+
+class IrctcBooking {
+  final String pnr;
+  final String? purpose;
+  final DateTime? bookingDate;
+  final DateTime? journeyDate;
+  final String? expenseTransactionId;
+  final int? trainNo;
+  final String? trainName;
+  final String? departureStation;
+  final DateTime? departureTime;
+  final String? arrivalStation;
+  final DateTime? arrivalTime;
+
+  /// IRCTCPNRDetails.CHART_PREPARED.
+  final bool chartPrepared;
+  final List<PnrPassenger> passengers;
+
+  const IrctcBooking({
+    required this.pnr,
+    this.purpose,
+    this.bookingDate,
+    this.journeyDate,
+    this.expenseTransactionId,
+    this.trainNo,
+    this.trainName,
+    this.departureStation,
+    this.departureTime,
+    this.arrivalStation,
+    this.arrivalTime,
+    this.chartPrepared = false,
+    this.passengers = const [],
+  });
+
+  /// Departure time when known, else the journey date.
+  DateTime? get startsAt => departureTime ?? journeyDate;
+
+  /// Upcoming until the end of the travel day (or arrival, if later).
+  bool isUpcoming(DateTime now) {
+    final start = startsAt;
+    if (start == null) return false;
+    final endOfDay = DateTime(start.year, start.month, start.day, 23, 59, 59);
+    final end = arrivalTime != null && arrivalTime!.isAfter(endOfDay)
+        ? arrivalTime!
+        : endOfDay;
+    return !end.isBefore(now);
+  }
+
+  /// Train number padded to 5 digits (special trains start with 0).
+  String get trainNoLabel =>
+      trainNo == null ? '' : trainNo.toString().padLeft(5, '0');
+
+  String get trainTitle =>
+      [trainNoLabel, trainName ?? ''].where((s) => s.isNotEmpty).join(' ');
+
+  /// The status for the whole booking: the worst status among the
+  /// passengers who are not cancelled (cancelled only if everyone is).
+  PnrPassenger? get headlinePassenger {
+    if (passengers.isEmpty) return null;
+    final active = passengers.where((p) => !p.isCancelled).toList();
+    if (active.isEmpty) return passengers.first;
+    active.sort((a, b) => b.severity.compareTo(a.severity));
+    return active.first;
+  }
+
+  String? get coach {
+    for (final p in passengers) {
+      final c = p.coach?.trim() ?? '';
+      if (c.isNotEmpty) return c;
+    }
+    return null;
+  }
 }
 
 // ─── Investment account transaction (any type touching the account) ──

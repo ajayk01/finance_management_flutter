@@ -1680,6 +1680,7 @@ class _LocalServerScreenState extends State<LocalServerScreen> {
       'name': account.name,
       'totalInvested': account.totalInvested,
       'totalWithdraw': account.totalWithdraw,
+      'currentInvested': account.currentInvested,
       'currentValue': account.currentValue,
       'xirr': account.xirr,
       'isActive': account.isActive,

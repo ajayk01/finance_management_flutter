@@ -7,6 +7,7 @@ import 'services/backup_scheduler_service.dart';
 import 'services/mysql_service.dart';
 import 'screens/splash_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/net_worth_screen.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -65,6 +66,7 @@ class _FinanceAppState extends State<FinanceApp> with WidgetsBindingObserver {
       home: const SplashScreen(),
       routes: {
         '/home': (context) => const HomeScreen(),
+        '/networth': (context) => const NetWorthScreen(),
       },
     );
   }
