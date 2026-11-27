@@ -6,6 +6,7 @@ import '../widgets/booking_widgets.dart';
 import '../widgets/greeting_header.dart';
 import 'irctc_booking_date_screen.dart';
 import 'my_bookings_screen.dart';
+import 'reminders_screen.dart';
 
 /// Shown after the splash on a normal app launch: a card with the net worth,
 /// then on to the home screen.
@@ -121,14 +122,29 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
               const SizedBox(height: 16),
               Align(
                 alignment: Alignment.centerLeft,
-                child: _buildToolTile(
-                  icon: Icons.event_available_outlined,
-                  label: 'IRCTC Booking\nDate',
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => const IrctcBookingDateScreen(),
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: [
+                    _buildToolTile(
+                      icon: Icons.event_available_outlined,
+                      label: 'IRCTC Booking\nDate',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const IrctcBookingDateScreen(),
+                        ),
+                      ),
                     ),
-                  ),
+                    _buildToolTile(
+                      icon: Icons.notifications_active_outlined,
+                      label: 'Reminders',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const RemindersScreen(),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 12),

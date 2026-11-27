@@ -1601,6 +1601,24 @@ ORDER BY COALESCE(b.DEPARTURE_TIME, b.JOURNEY_DATE), b.PNR, p.ID
         .toList();
   }
 
+  static Future<bool> irctcBookingExists(String pnr) async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery(
+      'SELECT 1 FROM IRCTCPNRDetails WHERE PNR = :pnr LIMIT 1',
+      {'pnr': pnr.trim()},
+    );
+    return (result['rows'] as List? ?? const []).isNotEmpty;
+  }
+
+  static Future<IrctcBooking?> getIrctcBookingByPnr(String pnr) async {
+    final bookings = await getIrctcBookings();
+    for (final b in bookings) {
+      if (b.pnr == pnr.trim()) return b;
+    }
+    return null;
+  }
+
   /// Inserts a booking and its passengers, or, when [originalPnr] is given,
   /// updates that booking (PNR may change) and replaces its passengers.
   static Future<void> saveIrctcBooking(

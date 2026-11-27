@@ -4,12 +4,16 @@ import 'dart:io';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import '../main.dart';
+import '../models/models.dart';
+import '../screens/add_booking_screen.dart';
 import '../screens/add_transaction_screen.dart';
 import 'api_service.dart';
 import 'direct_sql_service.dart';
+import 'irctc_booking_notification.dart';
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -19,6 +23,11 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   debugPrint('[FCM] Data: ${message.data}');
   await NotificationService.instance.setupLocalNotifications();
   await NotificationService.instance.showNotification(message);
+  if (message.data['type'] == IrctcBookingNotification.bookedType) {
+    // Background isolate: .env (DB credentials) is not loaded here yet.
+    if (!dotenv.isInitialized) await dotenv.load();
+    await NotificationService.instance.saveIrctcBooking(message.data);
+  }
 }
 
 class NotificationService {
@@ -154,6 +163,9 @@ class NotificationService {
       debugPrint('[FCM] Body: ${message.notification?.body}');
       debugPrint('[FCM] Data: ${message.data}');
       showNotification(message);
+      if (message.data['type'] == IrctcBookingNotification.bookedType) {
+        saveIrctcBooking(message.data);
+      }
     });
 
     // When app is opened from a notification (background state)
@@ -196,6 +208,43 @@ class NotificationService {
     );
   }
 
+  /// Saves a booked-ticket push to the DB and, when it was new, posts a
+  /// "details added" notification that opens the booking on tap.
+  Future<void> saveIrctcBooking(Map<String, dynamic> data) async {
+    try {
+      final booking = await IrctcBookingNotification.saveIfNew(data);
+      if (booking == null) return;
+      await _localNotifications.show(
+        booking.pnr.hashCode,
+        'IRCTC booking details added',
+        'PNR ${booking.pnr} · ${booking.trainTitle} saved to My Bookings. '
+            'Tap to add the purpose.',
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            'high_importance_channel',
+            'High Importance Notifications',
+            channelDescription:
+                'This channel is used for important notifications.',
+            importance: Importance.high,
+            priority: Priority.high,
+            icon: '@mipmap/ic_launcher',
+          ),
+          iOS: DarwinNotificationDetails(
+            presentAlert: true,
+            presentBadge: true,
+            presentSound: true,
+          ),
+        ),
+        payload: jsonEncode({
+          'type': IrctcBookingNotification.addedType,
+          'pnr': booking.pnr,
+        }),
+      );
+    } catch (e) {
+      debugPrint('[IRCTC] Failed to save booking push: $e');
+    }
+  }
+
   void _onNotificationTap(NotificationResponse response) {
     final payload = response.payload;
     if (payload != null) {
@@ -236,6 +285,13 @@ class NotificationService {
   }
 
   void _routeNotificationData(Map<String, dynamic> data) {
+    // Checked first: IRCTC pushes carry an IRCTC `transactionId`, which is
+    // not an expense transaction.
+    if (IrctcBookingNotification.isBookingData(data)) {
+      final pnr = data['pnr']?.toString();
+      if (pnr != null && pnr.isNotEmpty) _navigateToBooking(pnr);
+      return;
+    }
     final tnxId = (data['tnxId'] ?? data['transactionId']) as String?;
     if (tnxId != null) {
       _navigateToTransaction(tnxId);
@@ -270,6 +326,41 @@ class NotificationService {
       Map<String, dynamic>.from(message.data),
       isLocalNotification: false,
     );
+  }
+
+  /// Opens the saved booking for [pnr] with the Purpose field focused.
+  Future<void> _navigateToBooking(String pnr) async {
+    final nav = navigatorKey.currentState;
+    final context = nav?.overlay?.context;
+    if (nav == null || context == null) return;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+    String? error;
+    IrctcBooking? booking;
+    try {
+      booking = await DirectSqlService.getIrctcBookingByPnr(pnr)
+          .timeout(const Duration(seconds: 10));
+      if (booking == null) error = 'Booking $pnr not found';
+    } catch (e) {
+      error = 'Failed to load booking: $e';
+    }
+    if (!nav.mounted) return;
+    nav.pop(); // loader
+    if (booking != null) {
+      nav.push(MaterialPageRoute(
+        builder: (_) => AddBookingScreen(booking: booking, focusPurpose: true),
+      ));
+    } else {
+      final freshContext = nav.overlay?.context;
+      if (freshContext != null) {
+        ScaffoldMessenger.of(freshContext)
+            .showSnackBar(SnackBar(content: Text(error!)));
+      }
+    }
   }
 
   void _navigateToTransaction(String tnxId) async {

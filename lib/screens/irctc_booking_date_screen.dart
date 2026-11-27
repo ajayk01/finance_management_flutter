@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../utils/irctc_reminder.dart';
+
 /// IRCTC Ticket Booking Date Calculator: pick a journey date and see when
 /// reservations open for it.
 class IrctcBookingDateScreen extends StatefulWidget {
@@ -30,6 +32,26 @@ class _IrctcBookingDateScreenState extends State<IrctcBookingDateScreen> {
   static const _muted = Color(0xFF64748B);
 
   DateTime? _journeyDate;
+  bool _addingReminder = false;
+
+  /// Adds the booking-open time to Google Calendar, with a popup at 6 PM the
+  /// day before plus one 10 minutes before booking opens.
+  Future<void> _addReminder(DateTime journey) async {
+    setState(() => _addingReminder = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await addIrctcTicketReminder(journey);
+      messenger.showSnackBar(const SnackBar(
+        content: Text('Reminder added to Google Calendar'),
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('Could not add reminder: $e'),
+      ));
+    } finally {
+      if (mounted) setState(() => _addingReminder = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -176,6 +198,35 @@ class _IrctcBookingDateScreenState extends State<IrctcBookingDateScreen> {
             'AC 10:00 AM, non-AC 11:00 AM',
             style: const TextStyle(fontSize: 13, color: _muted),
           ),
+          if (opens.isAfter(DateTime.now())) ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(backgroundColor: _accent),
+                onPressed: _addingReminder
+                    ? null
+                    : () => _addReminder(journey),
+                icon: _addingReminder
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.alarm_add),
+                label: const Text('Add Reminder'),
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Adds a Google Calendar event at 8:00 AM on the opening day, '
+              'with a notification at 6:00 PM the day before.',
+              style: TextStyle(fontSize: 12, color: _muted),
+            ),
+          ],
         ],
       ),
     );
