@@ -258,6 +258,15 @@ class NotificationService {
     return _pendingLocalNotificationData != null || _pendingRemoteNotificationData != null;
   }
 
+  /// The screen to open beneath a pending notification's target: bookings
+  /// live under Net Worth, transactions under Home.
+  String get pendingStartRoute {
+    final data = _pendingRemoteNotificationData ?? _pendingLocalNotificationData;
+    return data != null && IrctcBookingNotification.isBookingData(data)
+        ? '/networth'
+        : '/home';
+  }
+
   void markNavigationReady() {
     _navigationReady = true;
     debugPrint('[FCM] Navigation ready. Processing pending notifications...');
@@ -289,7 +298,7 @@ class NotificationService {
     // not an expense transaction.
     if (IrctcBookingNotification.isBookingData(data)) {
       final pnr = data['pnr']?.toString();
-      if (pnr != null && pnr.isNotEmpty) _navigateToBooking(pnr);
+      if (pnr != null && pnr.isNotEmpty) _navigateToBooking(pnr, data: data);
       return;
     }
     final tnxId = (data['tnxId'] ?? data['transactionId']) as String?;
@@ -328,8 +337,12 @@ class NotificationService {
     );
   }
 
-  /// Opens the saved booking for [pnr] with the Purpose field focused.
-  Future<void> _navigateToBooking(String pnr) async {
+  /// Opens the saved booking for [pnr] with the Purpose field focused. When
+  /// it was never saved, opens a new booking filled from the push [data].
+  Future<void> _navigateToBooking(
+    String pnr, {
+    Map<String, dynamic>? data,
+  }) async {
     final nav = navigatorKey.currentState;
     final context = nav?.overlay?.context;
     if (nav == null || context == null) return;
@@ -341,24 +354,57 @@ class NotificationService {
     );
     String? error;
     IrctcBooking? booking;
-    try {
-      booking = await DirectSqlService.getIrctcBookingByPnr(pnr)
-          .timeout(const Duration(seconds: 10));
-      if (booking == null) error = 'Booking $pnr not found';
-    } catch (e) {
-      error = 'Failed to load booking: $e';
+    // On a cold start or after resume the DB socket may need (re)opening, so
+    // allow one retry before giving up.
+    for (var attempt = 1; attempt <= 2 && booking == null; attempt++) {
+      try {
+        debugPrint('[IRCTC] Loading booking $pnr (attempt $attempt)');
+        booking = await DirectSqlService.getIrctcBookingByPnr(pnr)
+            .timeout(const Duration(seconds: 15));
+        if (booking == null) {
+          error = 'Booking $pnr not found';
+          break;
+        }
+      } catch (e) {
+        debugPrint('[IRCTC] Loading booking $pnr failed: $e');
+        error = 'Failed to load booking $pnr';
+      }
     }
     if (!nav.mounted) return;
     nav.pop(); // loader
+    final prefill = data == null ? null : IrctcBookingNotification.parse(data);
     if (booking != null) {
+      debugPrint('[IRCTC] Opening booking $pnr');
       nav.push(MaterialPageRoute(
         builder: (_) => AddBookingScreen(booking: booking, focusPurpose: true),
       ));
+    } else if (error == 'Booking $pnr not found' && prefill != null) {
+      // Never saved: let the user review and save it from the push data.
+      final reason = IrctcBookingNotification.skipReason(data!) ??
+          'saving it in the background failed';
+      debugPrint('[IRCTC] PNR $pnr not in DB ($reason); opening prefilled');
+      nav.push(MaterialPageRoute(
+        builder: (_) => AddBookingScreen(prefill: prefill, focusPurpose: true),
+      ));
+      final freshContext = nav.overlay?.context;
+      if (freshContext != null) {
+        ScaffoldMessenger.of(freshContext).showSnackBar(SnackBar(
+          content: Text('PNR $pnr was not saved automatically: $reason. '
+              'Review and tap Save Booking.'),
+          duration: const Duration(seconds: 8),
+        ));
+      }
     } else {
       final freshContext = nav.overlay?.context;
       if (freshContext != null) {
-        ScaffoldMessenger.of(freshContext)
-            .showSnackBar(SnackBar(content: Text(error!)));
+        ScaffoldMessenger.of(freshContext).showSnackBar(SnackBar(
+          content: Text(error!),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: 'Retry',
+            onPressed: () => _navigateToBooking(pnr, data: data),
+          ),
+        ));
       }
     }
   }

@@ -46,6 +46,23 @@ class IrctcBookingNotification {
     return booking;
   }
 
+  /// Why [saveIfNew] would not save the booking in [data] on its own, or null
+  /// when nothing in the data prevents it.
+  static String? skipReason(Map<String, dynamic> data) {
+    final booking = parse(data);
+    if (booking == null) return 'the notification had no PNR';
+    if (booking.passengers.isEmpty) {
+      return 'the notification had no passenger list';
+    }
+    final mine = booking.passengers
+        .any((p) => p.name.toLowerCase().contains(_ownerName));
+    if (!mine) {
+      final names = booking.passengers.map((p) => p.name).join(', ');
+      return 'no passenger named "$_ownerName" (passengers: $names)';
+    }
+    return null;
+  }
+
   static IrctcBooking? parse(Map<String, dynamic> data) {
     final pnr = data['pnr']?.toString().trim() ?? '';
     if (pnr.isEmpty) return null;

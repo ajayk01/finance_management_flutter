@@ -10,10 +10,19 @@ import '../widgets/booking_widgets.dart';
 /// names (the API has none) and optionally a purpose / expense link.
 /// Pops `true` when something was saved or deleted.
 class AddBookingScreen extends StatefulWidget {
-  const AddBookingScreen({super.key, this.booking, this.focusPurpose = false});
+  const AddBookingScreen({
+    super.key,
+    this.booking,
+    this.prefill,
+    this.focusPurpose = false,
+  });
 
   /// Booking to edit; null to add a new one.
   final IrctcBooking? booking;
+
+  /// Unsaved booking to fill a new one with (e.g. from a push notification).
+  /// Ignored when [booking] is given.
+  final IrctcBooking? prefill;
 
   /// Opens with the Purpose field focused (e.g. from the "booking added"
   /// notification, where purpose is the only thing left to fill in).
@@ -44,7 +53,7 @@ class _AddBookingScreenState extends State<AddBookingScreen> {
   @override
   void initState() {
     super.initState();
-    final b = widget.booking;
+    final b = widget.booking ?? widget.prefill;
     if (b != null) {
       _pnr.text = b.pnr;
       _purpose.text = b.purpose ?? '';

@@ -96,7 +96,8 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
     }
   }
 
-  void _goHome() => Navigator.of(context).pushReplacementNamed('/home');
+  // Pushed (not replaced) so Back returns to Net Worth.
+  void _goHome() => Navigator.of(context).pushNamed('/home');
 
   @override
   Widget build(BuildContext context) {

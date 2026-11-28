@@ -53,8 +53,13 @@ class _SplashScreenState extends State<SplashScreen> {
           // This ensures navigation stack is [HomeScreen, AddTransactionScreen, ...]
           // instead of [SplashScreen, AddTransactionScreen, ...] which would loop
           debugPrint('[SplashScreen] Replacing splash with home before transaction navigation...');
+          // Net Worth is always the root so Back never exits from a
+          // deeper screen; transactions open over Home on top of it.
           if (mounted) {
-            Navigator.of(context).pushReplacementNamed('/home');
+            final nav = Navigator.of(context);
+            nav.pushReplacementNamed('/networth');
+            final start = NotificationService.instance.pendingStartRoute;
+            if (start != '/networth') nav.pushNamed(start);
           }
           // Now navigate to transaction on top of home
           WidgetsBinding.instance.addPostFrameCallback((_) {
