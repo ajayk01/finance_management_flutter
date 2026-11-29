@@ -116,13 +116,37 @@ class PnrPassenger {
   /// Berth number when confirmed, else the WL/RAC number.
   final String? seatNumber;
 
+  /// Berth code once a berth is allotted: LB / MB / UB / SL / SU, or a seat
+  /// code such as WS (PNRDetails.BERTH_TYPE).
+  final String? berthType;
+
   const PnrPassenger({
     required this.id,
     required this.name,
     required this.status,
     this.coach,
     this.seatNumber,
+    this.berthType,
   });
+
+  static const _berthNames = {
+    'LB': 'Lower',
+    'MB': 'Middle',
+    'UB': 'Upper',
+    'SL': 'Side Lower',
+    'SU': 'Side Upper',
+    'SM': 'Side Middle',
+    'WS': 'Window',
+    'MS': 'Middle Seat',
+    'AS': 'Aisle',
+  };
+
+  /// "Middle", "Side Upper"...; the raw code when unknown, null when none.
+  String? get berthTypeLabel {
+    final code = berthType?.trim().toUpperCase() ?? '';
+    if (code.isEmpty) return null;
+    return _berthNames[code] ?? code;
+  }
 
   String get statusUpper => status.trim().toUpperCase();
   bool get isConfirmed => statusUpper == 'CNF' || statusUpper == 'CONFIRMED';

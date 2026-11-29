@@ -1531,7 +1531,8 @@ SELECT
     b.EXPENSE_TRANSCATION_ID, b.TRAIN_NO, b.TRAIN_NAME,
     b.DEPARTURE_STN, b.DEPARTURE_TIME, b.ARRIVAL_STN, b.ARRIVAL_TIME,
     b.CHART_PREPARED,
-    p.ID AS PASSENGER_ID, p.PASSENGER_NAME, p.STATUS, p.COACH, p.SEAT_NUMBER
+    p.ID AS PASSENGER_ID, p.PASSENGER_NAME, p.STATUS, p.COACH, p.SEAT_NUMBER,
+    p.BERTH_TYPE
 FROM IRCTCPNRDetails b
 LEFT JOIN PNRDetails p ON p.PNR = b.PNR
 ORDER BY COALESCE(b.DEPARTURE_TIME, b.JOURNEY_DATE), b.PNR, p.ID
@@ -1578,6 +1579,7 @@ ORDER BY COALESCE(b.DEPARTURE_TIME, b.JOURNEY_DATE), b.PNR, p.ID
           status: map['STATUS']?.toString() ?? '',
           coach: text(map['COACH']),
           seatNumber: text(map['SEAT_NUMBER']),
+          berthType: text(map['BERTH_TYPE']),
         ));
       }
     }
@@ -1691,14 +1693,16 @@ WHERE PNR = :originalPnr
 
       for (final p in booking.passengers) {
         await service.executeWriteQuery('''
-INSERT INTO PNRDetails (PNR, PASSENGER_NAME, STATUS, COACH, SEAT_NUMBER)
-VALUES (:pnr, :name, :status, :coach, :seat)
+INSERT INTO PNRDetails
+    (PNR, PASSENGER_NAME, STATUS, COACH, SEAT_NUMBER, BERTH_TYPE)
+VALUES (:pnr, :name, :status, :coach, :seat, :berthType)
 ''', {
           'pnr': pnr,
           'name': p.name.trim(),
           'status': p.status.trim().toUpperCase(),
           'coach': text(p.coach)?.toUpperCase(),
           'seat': text(p.seatNumber),
+          'berthType': text(p.berthType)?.toUpperCase(),
         });
       }
     });

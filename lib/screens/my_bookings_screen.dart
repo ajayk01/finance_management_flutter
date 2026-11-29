@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/direct_sql_service.dart';
+import '../services/irctc_booking_notification.dart';
 import '../services/pnr_status_service.dart';
 import '../widgets/booking_widgets.dart';
 import 'add_booking_screen.dart';
@@ -279,18 +280,23 @@ Widget _titleRow(IrctcBooking booking, {double size = 17, Widget? action}) =>
       ],
     );
 
-Widget _viewButton(VoidCallback onTap) => InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: const Padding(
-        padding: EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('View',
-                style: TextStyle(fontSize: 14, color: BookingColors.primary)),
-            Icon(Icons.chevron_right, size: 20, color: BookingColors.primary),
-          ],
+/// A booking card that opens its details when tapped anywhere. Buttons
+/// inside (e.g. refresh) still handle their own taps.
+Widget _tappableCard({
+  required VoidCallback onTap,
+  required BoxDecoration decoration,
+  required Widget child,
+  EdgeInsetsGeometry? margin,
+}) =>
+    Container(
+      margin: margin,
+      decoration: decoration,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Padding(padding: const EdgeInsets.all(16), child: child),
         ),
       ),
     );
@@ -303,6 +309,8 @@ Widget _labelValue(String label, String value) => Column(
         const SizedBox(height: 2),
         Text(
           value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
           style: const TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w700,
@@ -325,8 +333,26 @@ class _FeaturedBookingCard extends StatelessWidget {
   final VoidCallback onRefresh;
   final bool refreshing;
 
+  /// Your own passenger (by name), else the first one.
+  PnrPassenger? get _you {
+    final ps = booking.passengers;
+    if (ps.isEmpty) return null;
+    return ps.firstWhere(
+      (p) => p.name.toLowerCase().contains(IrctcBookingNotification.ownerName),
+      orElse: () => ps.first,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final you = _you;
+    // Berth number when confirmed; otherwise the WL / RAC position.
+    final seat = you == null
+        ? '-'
+        : you.isConfirmed
+            ? (you.seatNumber ?? '-')
+            : you.statusLabel.replaceFirst('Waiting List ', '');
+
     Widget iconStat(IconData icon, String label, String value) => Expanded(
           child: Row(
             children: [
@@ -337,8 +363,8 @@ class _FeaturedBookingCard extends StatelessWidget {
           ),
         );
 
-    return Container(
-      padding: const EdgeInsets.all(16),
+    return _tappableCard(
+      onTap: onView,
       decoration: _cardDecoration().copyWith(
         border: Border.all(color: BookingColors.primary.withValues(alpha: 0.4)),
       ),
@@ -365,15 +391,23 @@ class _FeaturedBookingCard extends StatelessWidget {
             children: [
               Expanded(flex: 4, child: _labelValue('PNR', booking.pnr)),
               Expanded(
-                  flex: 2, child: _labelValue('Coach', booking.coach ?? '-')),
+                flex: 2,
+                child: _labelValue('Coach', you?.coach ?? booking.coach ?? '-'),
+              ),
+              Expanded(flex: 2, child: _labelValue('Seat', seat)),
               Expanded(
                 flex: 3,
-                child:
-                    _labelValue('Passengers', '${booking.passengers.length}'),
+                child: _labelValue('Type', you?.berthTypeLabel ?? '-'),
               ),
-              _viewButton(onView),
             ],
           ),
+          if (booking.passengers.length > 1) ...[
+            const SizedBox(height: 6),
+            Text(
+              '${booking.passengers.length} passengers · tap for all seats',
+              style: const TextStyle(fontSize: 12, color: BookingColors.muted),
+            ),
+          ],
         ],
       ),
     );
@@ -397,16 +431,16 @@ class _CompactBookingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return _tappableCard(
+      onTap: onView,
       margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(16),
       decoration: _cardDecoration(),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _titleRow(booking, action: _refreshButton(onRefresh, refreshing)),
           const SizedBox(height: 12),
-          BookingRoute(booking: booking, trailing: _viewButton(onView)),
+          BookingRoute(booking: booking),
           const SizedBox(height: 8),
           Text(
             [
@@ -527,6 +561,7 @@ class _BookingDetailsSheet extends StatelessWidget {
                         Text(
                           p.isConfirmed
                               ? 'Coach ${p.coach ?? '-'} · Seat ${p.seatNumber ?? '-'}'
+                                  '${p.berthTypeLabel != null ? ' · ${p.berthTypeLabel}' : ''}'
                               : (p.coach != null ? 'Coach ${p.coach}' : '—'),
                           style: const TextStyle(
                               fontSize: 12, color: BookingColors.muted),

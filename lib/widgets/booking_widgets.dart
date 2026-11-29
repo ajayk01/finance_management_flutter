@@ -203,7 +203,8 @@ class BookingSeatStatus extends StatelessWidget {
     final seat = p.seatNumber?.trim() ?? '';
     final String label;
     if (p.isConfirmed) {
-      final place = [p.coach?.trim() ?? '', seat]
+      // "S8 58 MB": the short code keeps this compact label short.
+      final place = [p.coach?.trim() ?? '', seat, p.berthType?.trim() ?? '']
           .where((s) => s.isNotEmpty)
           .join(' ');
       // Before a berth is allotted the API may give just "CNF".

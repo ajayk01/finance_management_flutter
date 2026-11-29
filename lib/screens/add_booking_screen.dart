@@ -154,6 +154,7 @@ class _AddBookingScreenState extends State<AddBookingScreen> {
             status: details.passengers[i].status,
             coach: details.passengers[i].coach,
             seatNumber: details.passengers[i].seatNumber,
+            berthType: details.passengers[i].berthType,
           ),
       ],
     );
@@ -402,6 +403,7 @@ class _AddBookingScreenState extends State<AddBookingScreen> {
         ? [
             if (p.coach != null) p.coach!,
             if (p.seatNumber != null) p.seatNumber!,
+            if (p.berthTypeLabel != null) p.berthTypeLabel!,
           ].join(' / ')
         : (p.coach ?? '');
     return Container(

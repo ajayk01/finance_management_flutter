@@ -18,7 +18,7 @@ class IrctcBookingNotification {
   static const addedType = 'IRCTC_BOOKING_ADDED';
 
   /// Only bookings with a passenger whose name contains this are saved.
-  static const _ownerName = 'ajay';
+  static const ownerName = 'ajay';
 
   static bool isBookingData(Map<String, dynamic> data) =>
       data['type'] == bookedType || data['type'] == addedType;
@@ -32,9 +32,9 @@ class IrctcBookingNotification {
       return null;
     }
     final mine = booking.passengers
-        .any((p) => p.name.toLowerCase().contains(_ownerName));
+        .any((p) => p.name.toLowerCase().contains(ownerName));
     if (!mine) {
-      debugPrint('[IRCTC] PNR ${booking.pnr}: no passenger named $_ownerName');
+      debugPrint('[IRCTC] PNR ${booking.pnr}: no passenger named $ownerName');
       return null;
     }
     if (await DirectSqlService.irctcBookingExists(booking.pnr)) {
@@ -55,10 +55,10 @@ class IrctcBookingNotification {
       return 'the notification had no passenger list';
     }
     final mine = booking.passengers
-        .any((p) => p.name.toLowerCase().contains(_ownerName));
+        .any((p) => p.name.toLowerCase().contains(ownerName));
     if (!mine) {
       final names = booking.passengers.map((p) => p.name).join(', ');
-      return 'no passenger named "$_ownerName" (passengers: $names)';
+      return 'no passenger named "$ownerName" (passengers: $names)';
     }
     return null;
   }
@@ -91,6 +91,7 @@ class IrctcBookingNotification {
           status: field('status') ?? 'UNKNOWN',
           coach: field('coach'),
           seatNumber: field('berth') ?? field('seat'),
+          berthType: (field('berthCode') ?? field('berthType'))?.toUpperCase(),
         ));
       }
     } catch (e) {

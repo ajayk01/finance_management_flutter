@@ -124,12 +124,17 @@ class PnrStatusService {
           : clean(p['currentStatusIndex']).replaceAll(RegExp(r'^0$'), '');
     }
 
+    // Only meaningful once a berth is allotted (empty / "0" for WL).
+    var berthType = clean(p['currentBerthCode']).toUpperCase();
+    if (berthType == '0' || berthType == 'NULL') berthType = '';
+
     return PnrPassenger(
       id: '',
       name: 'Passenger $number',
       status: status.isEmpty ? 'UNKNOWN' : status,
       coach: coach.isEmpty ? null : coach,
       seatNumber: seat.isEmpty ? null : seat,
+      berthType: berthType.isEmpty ? null : berthType,
     );
   }
 
@@ -186,6 +191,7 @@ class PnrStatusService {
             status: fetched.passengers[i].status,
             coach: fetched.passengers[i].coach,
             seatNumber: fetched.passengers[i].seatNumber,
+            berthType: fetched.passengers[i].berthType,
           ),
       ],
     );

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:local_auth/local_auth.dart';
 import '../models/models.dart';
 import '../services/direct_sql_service.dart';
 import '../utils/currency_formatter.dart';
@@ -27,6 +28,12 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
   double _creditCardDues = 0;
 
   double get _netWorth => _bankTotal + _investmentTotal - _creditCardDues;
+
+  // Amounts stay hidden until the phone's lock (fingerprint / face / PIN)
+  // is passed. Resets every time this screen is created (app launch).
+  final LocalAuthentication _localAuth = LocalAuthentication();
+  bool _unlocked = false;
+  bool _authenticating = false;
 
   bool _ticketsLoading = true;
   String? _ticketsError;
@@ -99,6 +106,67 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
   // Pushed (not replaced) so Back returns to Net Worth.
   void _goHome() => Navigator.of(context).pushNamed('/home');
 
+  /// First tap asks for the phone's lock (fingerprint / face / PIN) and
+  /// reveals the amounts; once revealed, a tap opens the home screen.
+  Future<void> _onCardTap() async {
+    if (_unlocked) {
+      _goHome();
+    } else {
+      await _unlock();
+    }
+  }
+
+  /// "Open Finance App" button: unlock first if needed, then go home.
+  Future<void> _onOpenFinanceApp() async {
+    if (_unlocked || await _unlock()) _goHome();
+  }
+
+  /// Shows the phone's lock prompt. Returns true when the user passed it.
+  Future<bool> _unlock() async {
+    if (_authenticating) return false;
+    _authenticating = true;
+    try {
+      final ok = await _localAuth.authenticate(
+        localizedReason: 'Unlock to view your net worth',
+        // false = allow the device PIN / pattern / password as well.
+        biometricOnly: false,
+        persistAcrossBackgrounding: true,
+      );
+      if (!ok || !mounted) return false;
+      setState(() => _unlocked = true);
+      return true;
+    } on LocalAuthException catch (e) {
+      if (!mounted) return false;
+      switch (e.code) {
+        case LocalAuthExceptionCode.userCanceled:
+        case LocalAuthExceptionCode.systemCanceled:
+          break;
+        case LocalAuthExceptionCode.noCredentialsSet:
+          _showMessage('Set a screen lock on your phone to unlock this card');
+        case LocalAuthExceptionCode.temporaryLockout:
+        case LocalAuthExceptionCode.biometricLockout:
+          _showMessage('Too many attempts. Try again later');
+        default:
+          _showMessage('Could not unlock: ${e.code.name}');
+      }
+      return false;
+    } catch (e) {
+      debugPrint('[NetWorthScreen] authenticate failed: $e');
+      if (mounted) _showMessage('Could not unlock');
+      return false;
+    } finally {
+      _authenticating = false;
+    }
+  }
+
+  void _showMessage(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// Real value when unlocked, dots otherwise.
+  String _money(double value, {String prefix = ''}) =>
+      _unlocked ? '$prefix${formatINR(value, decimals: 0)}' : '₹ ••••••';
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -112,7 +180,7 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
               const GreetingHeader(),
               const SizedBox(height: 24),
               GestureDetector(
-                onTap: _goHome,
+                onTap: _onCardTap,
                 child: SizedBox(
                   height: MediaQuery.of(context).size.height * 0.4,
                   child: _buildCard(),
@@ -150,7 +218,9 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Tap the card to continue',
+                _unlocked
+                    ? 'Tap the card to continue'
+                    : 'Tap the card to unlock',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 13, color: Colors.grey.shade500),
               ),
@@ -182,20 +252,48 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: const Text(
-              'Net Worth',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
+          Row(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.15),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Text(
+                  'Net Worth',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
               ),
-            ),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: _onOpenFinanceApp,
+                style: TextButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  backgroundColor: Colors.white.withValues(alpha: 0.15),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                ),
+                icon: Icon(
+                  _unlocked ? Icons.lock_open_rounded : Icons.lock_rounded,
+                  size: 16,
+                ),
+                label: const Text(
+                  'Open Finance App',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 20),
           Expanded(child: _buildCardBody()),
@@ -234,7 +332,7 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text(
-              formatINR(_netWorth, decimals: 0),
+              _money(_netWorth),
               style: const TextStyle(
                 fontSize: 34,
                 fontWeight: FontWeight.w800,
@@ -252,13 +350,13 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
           ),
           const SizedBox(height: 20),
           _row(Icons.account_balance, 'Bank balance',
-              formatINR(_bankTotal, decimals: 0)),
+              _money(_bankTotal)),
           _divider(),
           _row(Icons.trending_up, 'Investments',
-              formatINR(_investmentTotal, decimals: 0)),
+              _money(_investmentTotal)),
           _divider(),
           _row(Icons.credit_card, 'Credit card dues',
-              '- ${formatINR(_creditCardDues, decimals: 0)}'),
+              _money(_creditCardDues, prefix: '- ')),
         ],
       ),
     );
