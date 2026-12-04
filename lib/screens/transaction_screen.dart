@@ -7,6 +7,7 @@ import '../utils/currency_formatter.dart';
 import '../utils/linked_charges.dart';
 import '../utils/value_parsing.dart';
 import '../utils/statement_period.dart';
+import '../widgets/card_details_panel.dart';
 import '../widgets/credit_card_cap_carousel.dart';
 import '../widgets/overview_bar_chart.dart';
 import 'add_transaction_screen.dart';
@@ -1170,14 +1171,31 @@ class _TransactionScreenState extends State<TransactionScreen> {
                           _creditCardCaps.any(
                               (cap) => cap.creditCardId == selectedCard.id);
                       final overviewCount = _selectedFilter == 'All' ? 1 : 0;
+                      // Saved (encrypted) card of the selected bank / card.
+                      final cardDetailsAccountId = _selectedFilter == 'All'
+                          ? _selectedAccountId
+                          : null;
+                      final cardDetailsCount =
+                          cardDetailsAccountId != null ? 1 : 0;
                       final capDetailsCount = showSelectedCardCaps ? 1 : 0;
+                      final headerCount =
+                          overviewCount + cardDetailsCount + capDetailsCount;
                       return ListView.builder(
                         physics: const AlwaysScrollableScrollPhysics(),
                         padding: const EdgeInsets.symmetric(horizontal: 20),
-                        itemCount:
-                            groups.length + overviewCount + capDetailsCount,
+                        itemCount: groups.length + headerCount,
                         itemBuilder: (context, index) {
-                          if (overviewCount == 1 && index == 0) {
+                          // Order: card details, overview, caps, days.
+                          if (cardDetailsCount == 1 && index == 0) {
+                            return CardDetailsPanel(
+                              key: ValueKey(
+                                  'card-details-$cardDetailsAccountId'),
+                              accountId: cardDetailsAccountId!,
+                              isBankAccount: selectedCard == null,
+                            );
+                          }
+                          if (overviewCount == 1 &&
+                              index == cardDetailsCount) {
                             return Padding(
                               padding: const EdgeInsets.only(bottom: 20),
                               child: selectedCard == null
@@ -1185,11 +1203,11 @@ class _TransactionScreenState extends State<TransactionScreen> {
                                   : _buildCreditCardOverview(selectedCard),
                             );
                           }
-                          if (capDetailsCount == 1 && index == overviewCount) {
+                          if (capDetailsCount == 1 &&
+                              index == overviewCount + cardDetailsCount) {
                             return _buildSelectedCreditCardCaps(selectedCard!);
                           }
-                          final groupIndex =
-                              index - overviewCount - capDetailsCount;
+                          final groupIndex = index - headerCount;
                           return _buildDayGroupWidget(groups[groupIndex]);
                         },
                       );
@@ -1421,6 +1439,14 @@ class _TransactionScreenState extends State<TransactionScreen> {
   CreditCardAccount? get _selectedCreditCard => _creditCardAccounts
       .where((account) => account.name == _selectedAccount)
       .firstOrNull;
+
+  /// Accounts.ID of the selected credit card or bank account, else null.
+  String? get _selectedAccountId =>
+      _selectedCreditCard?.id ??
+      _bankAccounts
+          .where((account) => account.name == _selectedAccount)
+          .firstOrNull
+          ?.id;
 
   Widget _buildSelectedCreditCardCaps(CreditCardAccount card) {
     final caps =

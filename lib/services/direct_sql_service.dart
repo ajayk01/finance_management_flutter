@@ -21,6 +21,36 @@ class ActiveAccountsResult {
   final List<InvestmentAccount> investmentAccounts;
 }
 
+/// One row of CardDetails; every value is encrypted.
+class EncryptedCardDetails {
+  const EncryptedCardDetails({
+    required this.cardNumber,
+    required this.validTo,
+    required this.cvv,
+    required this.paymentNetwork,
+  });
+
+  final String cardNumber;
+  final String validTo;
+  final String cvv;
+  final String paymentNetwork;
+}
+
+/// One row of BankAccountDetails; every value is encrypted.
+class EncryptedBankDetails {
+  const EncryptedBankDetails({
+    required this.accountNumber,
+    required this.ifsc,
+    required this.branch,
+    required this.customerNumber,
+  });
+
+  final String accountNumber;
+  final String ifsc;
+  final String? branch;
+  final String? customerNumber;
+}
+
 class MonthlyPieChartData {
   const MonthlyPieChartData({
     required this.expenses,
@@ -1705,6 +1735,146 @@ VALUES (:pnr, :name, :status, :coach, :seat, :berthType)
           'berthType': text(p.berthType)?.toUpperCase(),
         });
       }
+    });
+  }
+
+  /// Any one encrypted value from CardDetails or BankAccountDetails (null if
+  /// both are empty). Used to check a passphrase matches the key in use.
+  static Future<String?> getSampleEncryptedValue() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT VAL FROM (
+    (SELECT CARD_NUMBER AS VAL FROM CardDetails LIMIT 1)
+    UNION ALL
+    (SELECT ACCOUNT_NUMBER AS VAL FROM BankAccountDetails LIMIT 1)
+) samples
+LIMIT 1
+''');
+    final rows = result['rows'] as List? ?? const [];
+    if (rows.isEmpty) return null;
+    return Map<String, dynamic>.from(rows.first as Map)['VAL']?.toString();
+  }
+
+  /// Accounts.ID of every account that already has bank details saved.
+  static Future<Set<String>> getAccountIdsWithBankDetails() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result =
+        await service.executeReadQuery('SELECT ID FROM BankAccountDetails');
+    return (result['rows'] as List? ?? const [])
+        .map((row) => Map<String, dynamic>.from(row as Map)['ID'].toString())
+        .toSet();
+  }
+
+  /// The saved bank details of an account (numbers still encrypted), or
+  /// null if none.
+  static Future<EncryptedBankDetails?> getBankAccountDetails(
+      String accountId) async {
+    final id = requirePositiveId(accountId, name: 'accountId');
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT ACCOUNT_NUMBER, IFSC, BRANCH, CUSTOMER_NUMBER
+FROM BankAccountDetails
+WHERE ID = :id
+''', {'id': id});
+    final rows = result['rows'] as List? ?? const [];
+    if (rows.isEmpty) return null;
+    final row = Map<String, dynamic>.from(rows.first as Map);
+    return EncryptedBankDetails(
+      accountNumber: row['ACCOUNT_NUMBER'].toString(),
+      ifsc: row['IFSC']?.toString() ?? '',
+      branch: row['BRANCH']?.toString(),
+      customerNumber: row['CUSTOMER_NUMBER']?.toString(),
+    );
+  }
+
+  /// Inserts or replaces a bank account's details; all values must already
+  /// be encrypted.
+  static Future<void> saveBankAccountDetails({
+    required String accountId,
+    required String encryptedAccountNumber,
+    required String encryptedIfsc,
+    required String? encryptedBranch,
+    required String? encryptedCustomerNumber,
+  }) async {
+    final id = requirePositiveId(accountId, name: 'accountId');
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    await service.executeWriteQuery('''
+INSERT INTO BankAccountDetails (ID, ACCOUNT_NUMBER, IFSC, BRANCH, CUSTOMER_NUMBER)
+VALUES (:id, :accountNumber, :ifsc, :branch, :customerNumber)
+ON DUPLICATE KEY UPDATE
+    ACCOUNT_NUMBER = VALUES(ACCOUNT_NUMBER),
+    IFSC = VALUES(IFSC),
+    BRANCH = VALUES(BRANCH),
+    CUSTOMER_NUMBER = VALUES(CUSTOMER_NUMBER)
+''', {
+      'id': id,
+      'accountNumber': encryptedAccountNumber,
+      'ifsc': encryptedIfsc,
+      'branch': encryptedBranch,
+      'customerNumber': encryptedCustomerNumber,
+    });
+  }
+
+  /// Accounts.ID of every account that already has card details saved.
+  static Future<Set<String>> getAccountIdsWithCardDetails() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('SELECT ID FROM CardDetails');
+    return (result['rows'] as List? ?? const [])
+        .map((row) => Map<String, dynamic>.from(row as Map)['ID'].toString())
+        .toSet();
+  }
+
+  /// The encrypted card details saved for an account, or null if none.
+  static Future<EncryptedCardDetails?> getCardDetails(String accountId) async {
+    final id = requirePositiveId(accountId, name: 'accountId');
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT CARD_NUMBER, VALID_TO, CVV, PAYMENT_NETWORK
+FROM CardDetails
+WHERE ID = :id
+''', {'id': id});
+    final rows = result['rows'] as List? ?? const [];
+    if (rows.isEmpty) return null;
+    final row = Map<String, dynamic>.from(rows.first as Map);
+    return EncryptedCardDetails(
+      cardNumber: row['CARD_NUMBER'].toString(),
+      validTo: row['VALID_TO'].toString(),
+      cvv: row['CVV'].toString(),
+      paymentNetwork: row['PAYMENT_NETWORK']?.toString() ?? '',
+    );
+  }
+
+  /// Inserts or replaces the (already encrypted) card details of a card.
+  static Future<void> saveCardDetails({
+    required String accountId,
+    required String encryptedCardNumber,
+    required String encryptedValidTo,
+    required String encryptedCvv,
+    required String encryptedPaymentNetwork,
+  }) async {
+    final id = requirePositiveId(accountId, name: 'accountId');
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    await service.executeWriteQuery('''
+INSERT INTO CardDetails (ID, CARD_NUMBER, VALID_TO, CVV, PAYMENT_NETWORK)
+VALUES (:id, :cardNumber, :validTo, :cvv, :network)
+ON DUPLICATE KEY UPDATE
+    CARD_NUMBER = VALUES(CARD_NUMBER),
+    VALID_TO = VALUES(VALID_TO),
+    CVV = VALUES(CVV),
+    PAYMENT_NETWORK = VALUES(PAYMENT_NETWORK)
+''', {
+      'id': id,
+      'cardNumber': encryptedCardNumber,
+      'validTo': encryptedValidTo,
+      'cvv': encryptedCvv,
+      'network': encryptedPaymentNetwork,
     });
   }
 

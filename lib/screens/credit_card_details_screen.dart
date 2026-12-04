@@ -8,6 +8,7 @@ import '../widgets/credit_card_cap_carousel.dart';
 import '../widgets/expense_pie_chart.dart';
 import '../services/app_data_cache.dart';
 import 'add_account_screen.dart';
+import 'add_card_details_screen.dart';
 import 'add_combined_reward_cap_screen.dart';
 import 'add_credit_cap_screen.dart';
 import 'pay_cc_bill_screen.dart';
@@ -283,6 +284,7 @@ class _CreditCardActionsScreenState extends State<CreditCardActionsScreen> {
   static const _labels = [
     'Pay CC Bill',
     'Add Credit Card Details',
+    'Secure Card Details',
     'Add Credit Cap',
     'Add Combined Cap',
     'Reward Redemption Setup',
@@ -306,12 +308,15 @@ class _CreditCardActionsScreenState extends State<CreditCardActionsScreen> {
             embedded: true,
             onSubmittingChanged: _setSubmitting);
       case 2:
-        return AddCreditCapSheet(
+        return AddCardDetailsSheet(
             embedded: true, onSubmittingChanged: _setSubmitting);
       case 3:
-        return AddCombinedRewardCapSheet(
+        return AddCreditCapSheet(
             embedded: true, onSubmittingChanged: _setSubmitting);
       case 4:
+        return AddCombinedRewardCapSheet(
+            embedded: true, onSubmittingChanged: _setSubmitting);
+      case 5:
         return RewardRedemptionSetupScreen(
             embedded: true, onSubmittingChanged: _setSubmitting);
       default:

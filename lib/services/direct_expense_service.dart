@@ -1,6 +1,3 @@
-import 'dart:convert';
-
-
 import 'mysql_service.dart';
 import 'splitwise_config.dart';
 import 'splitwise_session_service.dart';
@@ -316,19 +313,17 @@ WHERE TRANSACTION_ID = $transactionId
               final splitwiseTransactionId =
                   _splitwiseExpenseId(splitwiseResponse);
 
-              if (splitwiseTransactionId != null) {
-                await _recordSplitwiseShares(
-                  service: service,
-                  splitwiseTransactionId: splitwiseTransactionId,
-                  transactionId: transactionId,
-                  splitwiseUserIds: splitwiseUserIds,
-                  customAmounts: splitPayload.customAmounts,
-                  epochTime: epochTime,
-                  description: description,
-                  categoryId: categoryId,
-                  subCategoryId: subCategoryId,
-                );
-              }
+              await _recordSplitwiseShares(
+                service: service,
+                splitwiseTransactionId: splitwiseTransactionId,
+                transactionId: transactionId,
+                splitwiseUserIds: splitwiseUserIds,
+                customAmounts: splitPayload.customAmounts,
+                epochTime: epochTime,
+                description: description,
+                categoryId: categoryId,
+                subCategoryId: subCategoryId,
+              );
             }
           }
 
@@ -570,9 +565,21 @@ INSERT INTO SplitwiseTransactions (
     );
   }
 
-  /// Splitwise expense id from a create_expense response.
-  static String? _splitwiseExpenseId(Map<String, dynamic> response) =>
-      response['expenses']?[0]?['id']?.toString() ?? response['id']?.toString();
+  /// Splitwise expense id from a create_expense response. Throws when the
+  /// response carries none, so a split is never saved without its expense.
+  static String _splitwiseExpenseId(Map<String, dynamic> response) {
+    final expenses = response['expenses'];
+    final first = expenses is List && expenses.isNotEmpty ? expenses.first : null;
+    final id = (first is Map ? first['id'] : null) ?? response['id'];
+    final text = id?.toString() ?? '';
+    if (text.isEmpty) {
+      throw const SplitwiseApiException(
+        'create_expense',
+        'Response has no expense id',
+      );
+    }
+    return text;
+  }
 
   /// Records each friend's share of a Splitwise expense against
   /// [transactionId], linked through a zero-amount placeholder transaction.
@@ -920,22 +927,7 @@ INSERT INTO CreditCardTransactions (
       reauthenticate: reauthenticate ?? missingSplitwiseReauthentication,
     );
 
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw StateError(
-        'Splitwise API failed: ${response.statusCode} - ${response.body}',
-      );
-    }
-
-    final parsed = jsonDecode(response.body);
-    if (parsed is! Map<String, dynamic>) {
-      throw const FormatException('Unexpected Splitwise response format');
-    }
-
-    if (parsed['errors'] is Map && (parsed['errors'] as Map)['base'] != null) {
-      throw StateError((parsed['errors'] as Map)['base'].toString());
-    }
-
-    return parsed;
+    return decodeSplitwiseResponse('create_expense', response);
   }
 
   static Future<void> _deleteSplitwiseExpense(
@@ -947,10 +939,7 @@ INSERT INTO CreditCardTransactions (
       reauthenticate: reauthenticate ?? missingSplitwiseReauthentication,
     );
 
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      // Non-blocking to mimic route.ts behavior where old deletion failures are warnings.
-      return;
-    }
+    decodeSplitwiseResponse('delete_expense/$splitwiseTransactionId', response);
   }
 
   static bool _isCurrentUser(String userId) {

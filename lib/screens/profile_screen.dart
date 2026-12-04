@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'add_account_screen.dart';
+import 'add_bank_details_screen.dart';
+import 'add_card_details_screen.dart';
 import 'add_category_screen.dart';
 import 'add_combined_reward_cap_screen.dart';
 import 'add_credit_cap_screen.dart';
@@ -112,6 +114,26 @@ class ProfileScreen extends StatelessWidget {
                 context,
                 MaterialPageRoute(
                   builder: (_) => const CreditCardDetailsScreen(),
+                ),
+              ),
+            ),
+            _buildOptionTile(
+              icon: Icons.lock_outline,
+              title: 'Secure Card Details',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const SecureCardDetailsScreen(),
+                ),
+              ),
+            ),
+            _buildOptionTile(
+              icon: Icons.account_balance_outlined,
+              title: 'Secure Bank Details',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const SecureBankDetailsScreen(),
                 ),
               ),
             ),

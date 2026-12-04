@@ -47,6 +47,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   final List<String> _selectedPeople = [];
   String _splitType = 'Equal';
   final Map<String, TextEditingController> _customAmountControllers = {};
+
+  /// Shares per member id for the 'Shares' split type; absent means 1.
+  final Map<String, int> _shareCounts = {};
   String? _accountError;
   String? _categoryError;
   String? _subCategoryError;
@@ -366,6 +369,19 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     final cache = AppDataCache();
     await cache.loadFromLocal();
 
+    // Groups come from Splitwise. They are only needed up front when editing
+    // a split expense; otherwise they load when the split section is opened.
+    if (_showSplitwise) {
+      try {
+        await SplitwiseSessionService.instance.ensureAuthenticated(context);
+        await cache.ensureGroups(reauthenticate: _reauthenticateSplitwise);
+      } catch (error) {
+        // The split section stays open with no groups, so saving is blocked
+        // rather than silently dropping the existing split.
+        if (mounted) _showValidationError(error.toString());
+      }
+    }
+
     try {
       final mccLocations = await DirectSqlService.getAllMCCLocations();
       if (mounted) {
@@ -400,6 +416,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
       return;
     }
 
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _loadingSplitwise = true);
     try {
       await SplitwiseSessionService.instance.ensureAuthenticated(context);
@@ -551,12 +568,10 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
           ? (_selectedMccCodeId.trim().isEmpty ? null : _selectedMccCodeId)
           : null;
 
-  String? get _transferMccLocationId =>
-      _isTransferOrInvestment && _selectedCreditCardAccount != null
-          ? (_selectedMccLocationId.trim().isEmpty
-              ? null
-              : _selectedMccLocationId)
-          : null;
+  String? get _transferMccLocationId => _isTransferOrInvestment &&
+          _selectedCreditCardAccount != null
+      ? (_selectedMccLocationId.trim().isEmpty ? null : _selectedMccLocationId)
+      : null;
 
   bool get _showCardRewardFields => _isTransferOrInvestment
       ? _selectedCreditCardAccount != null
@@ -597,20 +612,10 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     }
   }
 
-  List<String> get _splitGroups => _splitwiseGroups.isNotEmpty
-      ? _splitwiseGroups.map((g) => g.name).toList()
-      : ['Roommates', 'Trip - Bali', 'Office Lunch', 'Family'];
+  List<String> get _splitGroups => _splitwiseGroups.map((g) => g.name).toList();
 
-  List<String> get _splitPeople {
-    if (_splitwiseGroups.isNotEmpty) {
-      final group = _splitwiseGroups.firstWhere(
-        (g) => g.name == _selectedGroup,
-        orElse: () => _splitwiseGroups.first,
-      );
-      return group.members.map((m) => m.name).toList();
-    }
-    return ['Sayuti', 'Zahra', 'Ahmad', 'Rina', 'Dian'];
-  }
+  List<String> get _splitPeople =>
+      _selectedSplitwiseGroup?.members.map((m) => m.name).toList() ?? const [];
 
   SplitwiseGroup? get _selectedSplitwiseGroup {
     if (_splitwiseGroups.isEmpty || _selectedGroup.isEmpty) {
@@ -634,6 +639,44 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
     final totalAmount = double.tryParse(_amountController.text.trim()) ?? 0;
     if (_selectedPeople.isEmpty) return 0;
     return totalAmount / _selectedPeople.length;
+  }
+
+  /// Split type sent to the expense service: a shares split is saved as the
+  /// custom amounts it works out to.
+  String get _apiSplitType => _splitType == 'Equal' ? 'equal' : 'custom';
+
+  int _sharesFor(String memberId) => _shareCounts[memberId] ?? 1;
+
+  /// Each selected member's amount under the 'Shares' split, keyed by member
+  /// id. Works in paise and hands the leftover to the largest remainders, so
+  /// the amounts always add up to the total exactly.
+  Map<String, double> get _shareSplitAmounts {
+    final members = _selectedSplitwiseMembers;
+    final totalAmount = double.tryParse(_amountController.text.trim()) ?? 0;
+    final totalCents = (totalAmount * 100).round();
+    final totalShares =
+        members.fold<int>(0, (sum, m) => sum + _sharesFor(m.id));
+    if (totalShares == 0 || totalCents <= 0) {
+      return {for (final m in members) m.id: 0};
+    }
+
+    final cents = <int>[];
+    final remainders = <int>[];
+    for (final m in members) {
+      final scaled = totalCents * _sharesFor(m.id);
+      cents.add(scaled ~/ totalShares);
+      remainders.add(scaled % totalShares);
+    }
+    final leftover = totalCents - cents.fold<int>(0, (sum, c) => sum + c);
+    final byRemainder = List<int>.generate(members.length, (i) => i)
+      ..sort((a, b) => remainders[b].compareTo(remainders[a]));
+    for (var i = 0; i < leftover; i++) {
+      cents[byRemainder[i]]++;
+    }
+
+    return {
+      for (var i = 0; i < members.length; i++) members[i].id: cents[i] / 100,
+    };
   }
 
   double get _budgetPercent {
@@ -819,8 +862,10 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                       orElse: () => group.members.first)
                   .id)
               .toList();
-          body['splitType'] = _splitType.toLowerCase();
-          if (_splitType == 'Custom') {
+          body['splitType'] = _apiSplitType;
+          if (_splitType == 'Shares') {
+            body['customAmounts'] = _shareSplitAmounts;
+          } else if (_splitType == 'Custom') {
             final customAmounts = <String, double>{};
             final selectedMembers = group.members
                 .where((m) => _selectedPeople.contains(m.name))
@@ -1028,24 +1073,28 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                     .id
                 : null,
             splitwiseUserIds: splitUserIds,
-            splitType: _showSplitwise ? _splitType.toLowerCase() : null,
-            customAmounts: _showSplitwise && _splitType == 'Custom'
-                ? () {
-                    final m = <String, double>{};
-                    final selectedMembers = (_selectedSplitwiseGroup?.members ??
-                            const <SplitwiseMember>[])
-                        .where(
-                            (member) => _selectedPeople.contains(member.name))
-                        .toList();
-                    for (final member in selectedMembers) {
-                      final val = double.tryParse(
-                        _customAmountControllers[member.id]?.text.trim() ?? '',
-                      );
-                      if (val != null && val > 0) m[member.id] = val;
-                    }
-                    return m.isNotEmpty ? m : null;
-                  }()
-                : null,
+            splitType: _showSplitwise ? _apiSplitType : null,
+            customAmounts: _showSplitwise && _splitType == 'Shares'
+                ? _shareSplitAmounts
+                : _showSplitwise && _splitType == 'Custom'
+                    ? () {
+                        final m = <String, double>{};
+                        final selectedMembers =
+                            (_selectedSplitwiseGroup?.members ??
+                                    const <SplitwiseMember>[])
+                                .where((member) =>
+                                    _selectedPeople.contains(member.name))
+                                .toList();
+                        for (final member in selectedMembers) {
+                          final val = double.tryParse(
+                            _customAmountControllers[member.id]?.text.trim() ??
+                                '',
+                          );
+                          if (val != null && val > 0) m[member.id] = val;
+                        }
+                        return m.isNotEmpty ? m : null;
+                      }()
+                    : null,
             reauthenticateSplitwise:
                 _showSplitwise ? _reauthenticateSplitwise : null,
           );
@@ -2778,6 +2827,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
           const SizedBox(height: 6),
           GestureDetector(
             onTap: () {
+              // Drop focus first, or closing the sheet hands it back to the
+              // last text field (Description) and reopens the keyboard.
+              FocusManager.instance.primaryFocus?.unfocus();
               showModalBottomSheet(
                 context: context,
                 shape: const RoundedRectangleBorder(
@@ -2798,6 +2850,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                         c.dispose();
                       }
                       _customAmountControllers.clear();
+                      _shareCounts.clear();
                       _selectedPeople.clear();
                     }
                     _selectedGroup = val;
@@ -2847,6 +2900,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
           const SizedBox(height: 6),
           GestureDetector(
             onTap: () {
+              // Drop focus first, or closing the sheet hands it back to the
+              // last text field (Description) and reopens the keyboard.
+              FocusManager.instance.primaryFocus?.unfocus();
               showModalBottomSheet(
                 context: context,
                 shape: const RoundedRectangleBorder(
@@ -2912,6 +2968,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                                         _customAmountControllers
                                             .remove(member.id)
                                             ?.dispose();
+                                        _shareCounts.remove(member.id);
                                       }
                                     }
                                   });
@@ -2940,15 +2997,18 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
           ),
           const SizedBox(height: 6),
           Row(
-            children: ['Equal', 'Custom'].map((type) {
+            children: ['Equal', 'Shares', 'Custom'].map((type) {
               final selected = _splitType == type;
               return Expanded(
                 child: Padding(
                   padding: EdgeInsets.only(
-                      right: type == 'Equal' ? 5 : 0,
-                      left: type == 'Custom' ? 5 : 0),
+                      right: type == 'Custom' ? 0 : 4,
+                      left: type == 'Equal' ? 0 : 4),
                   child: GestureDetector(
-                    onTap: () => setState(() => _splitType = type),
+                    onTap: () {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                      setState(() => _splitType = type);
+                    },
                     child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 10),
                       decoration: BoxDecoration(
@@ -2966,7 +3026,11 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Icon(
-                            type == 'Equal' ? Icons.drag_handle : Icons.tune,
+                            type == 'Equal'
+                                ? Icons.drag_handle
+                                : type == 'Shares'
+                                    ? Icons.pie_chart_outline
+                                    : Icons.tune,
                             size: 16,
                             color:
                                 selected ? Colors.white : Colors.grey.shade600,
@@ -3039,6 +3103,10 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (_splitType == 'Shares') ...[
+                      _buildShareStepper(member.id),
+                      const SizedBox(width: 8),
+                    ],
                     Expanded(
                       flex: 2,
                       child: _splitType == 'Custom'
@@ -3096,13 +3164,16 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                                 borderRadius: BorderRadius.circular(10),
                                 border: Border.all(color: Colors.grey.shade200),
                               ),
-                              child: Text(
-                                '₹ ${_equalSplitAmount.toStringAsFixed(2)}',
-                                textAlign: TextAlign.right,
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: Color(0xFF1E293B),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: Text(
+                                  '₹ ${(_splitType == 'Shares' ? _shareSplitAmounts[member.id] ?? 0 : _equalSplitAmount).toStringAsFixed(2)}',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: Color(0xFF1E293B),
+                                  ),
                                 ),
                               ),
                             ),
@@ -3156,6 +3227,62 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               );
             }),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// The − / count / + control for one member's shares. A member always has
+  /// at least one share; deselect them to leave them out of the split.
+  Widget _buildShareStepper(String memberId) {
+    final shares = _sharesFor(memberId);
+    Widget button(IconData icon, VoidCallback? onTap) {
+      return InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Icon(
+            icon,
+            size: 16,
+            color:
+                onTap == null ? Colors.grey.shade300 : const Color(0xFF5BC5A7),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8F8FB),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          button(
+            Icons.remove,
+            shares <= 1
+                ? null
+                : () => setState(() => _shareCounts[memberId] = shares - 1),
+          ),
+          SizedBox(
+            width: 24,
+            child: Text(
+              '$shares',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF1E293B),
+              ),
+            ),
+          ),
+          button(
+            Icons.add,
+            () => setState(() => _shareCounts[memberId] = shares + 1),
+          ),
         ],
       ),
     );
@@ -3319,6 +3446,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                             _customAmountControllers
                                 .remove(member.id)
                                 ?.dispose();
+                            _shareCounts.remove(member.id);
                           }
                         }
                         _selectedPeople.clear();
@@ -3378,6 +3506,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
                                 _customAmountControllers
                                     .remove(member.id)
                                     ?.dispose();
+                                _shareCounts.remove(member.id);
                               }
                             }
                           } else {

@@ -28,29 +28,7 @@ class SplitwiseRouteService {
       reauthenticate: reauthenticate,
     );
   
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      Map<String, dynamic> errorBody = {'error': 'Failed to parse error body'};
-      try {
-        final decoded = jsonDecode(response.body);
-        if (decoded is Map<String, dynamic>) {
-          errorBody = decoded;
-        }
-      } catch (_) {}
-
-      debugPrint(
-        'Splitwise API error for endpoint $endpoint: '
-        'status=${response.statusCode}, body=$errorBody',
-      );
-      throw Exception(
-        'Splitwise API request failed with status ${response.statusCode}',
-      );
-    }
-
-    final decoded = jsonDecode(response.body);
-    if (decoded is Map<String, dynamic>) {
-      return decoded;
-    }
-    throw const FormatException('Unexpected Splitwise response format');
+    return decodeSplitwiseResponse(endpoint, response);
   }
 
   Future<List<Map<String, dynamic>>> getFriends({
@@ -71,7 +49,11 @@ class SplitwiseRouteService {
         'get_friends',
         reauthenticate ?? missingSplitwiseReauthentication,
       );
-      final apiFriends = response['friends'] as List? ?? const [];
+      final apiFriends = requireSplitwiseField<List>(
+        'get_friends',
+        response,
+        'friends',
+      );
       final apiFriendsById = <String, Map<String, dynamic>>{};
       for (final friend in apiFriends.whereType<Map>()) {
         final data = Map<String, dynamic>.from(friend);
@@ -153,14 +135,16 @@ class SplitwiseRouteService {
             'get_expense/${expense['id']}',
             reauthenticate ?? missingSplitwiseReauthentication,
           );
-          final splitwiseExpense = detail['expense'];
-          if (splitwiseExpense is Map) {
-            expense['description'] =
-                splitwiseExpense['description']?.toString() ??
-                    expense['description'];
-            expense['date'] =
-                splitwiseExpense['date']?.toString() ?? expense['date'];
-          }
+          final splitwiseExpense = requireSplitwiseField<Map>(
+            'get_expense/${expense['id']}',
+            detail,
+            'expense',
+          );
+          expense['description'] =
+              splitwiseExpense['description']?.toString() ??
+                  expense['description'];
+          expense['date'] =
+              splitwiseExpense['date']?.toString() ?? expense['date'];
         }
         expenses.add(expense);
       }
@@ -405,10 +389,11 @@ class SplitwiseRouteService {
           'get_expense/$expenseId',
           renewSession,
         );
-        final expense = expenseResponse['expense'];
-        if (expense is! Map) {
-          continue;
-        }
+        final expense = requireSplitwiseField<Map>(
+          'get_expense/$expenseId',
+          expenseResponse,
+          'expense',
+        );
 
         final repayment = (expense['repayments'] as List? ?? const [])
             .whereType<Map>()
@@ -556,7 +541,11 @@ class SplitwiseRouteService {
       'get_notifications?limit=$limit',
       reauthenticate,
     );
-    return (response['notifications'] as List? ?? const [])
+    return requireSplitwiseField<List>(
+      'get_notifications',
+      response,
+      'notifications',
+    )
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
         .toList();
@@ -589,7 +578,11 @@ class SplitwiseRouteService {
       }
 
       final groupsResponse = await _fetchSplitwise('get_groups', renewSession);
-      final rawGroups = (groupsResponse['groups'] as List? ?? []);
+      final rawGroups = requireSplitwiseField<List>(
+        'get_groups',
+        groupsResponse,
+        'groups',
+      );
 
       final groupsWithMembers = <SplitwiseGroup>[];
       for (final groupItem in rawGroups) {
@@ -604,10 +597,16 @@ class SplitwiseRouteService {
           renewSession,
         );
 
-        final groupPayload = groupDetails['group'];
-        final membersRaw = groupPayload is Map<String, dynamic>
-            ? (groupPayload['members'] as List? ?? [])
-            : <dynamic>[];
+        final groupPayload = requireSplitwiseField<Map>(
+          'get_group/$groupId',
+          groupDetails,
+          'group',
+        );
+        final membersRaw = requireSplitwiseField<List>(
+          'get_group/$groupId',
+          Map<String, dynamic>.from(groupPayload),
+          'members',
+        );
 
         final members = membersRaw.map((memberItem) {
           final memberMap = Map<String, dynamic>.from(memberItem as Map);

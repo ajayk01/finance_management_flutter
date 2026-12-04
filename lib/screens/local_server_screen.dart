@@ -724,7 +724,9 @@ class _LocalServerScreenState extends State<LocalServerScreen> {
 
   Future<void> _serveFriendsBalance(HttpResponse response) async {
     try {
-      final friends = await SplitwiseRouteService().getFriends();
+      final friends = await SplitwiseRouteService().getFriends(
+        reauthenticate: _reauthenticateSplitwise,
+      );
       final mappedFriends = friends.map((friend) {
         final friendId = friend['friendId']?.toString();
         final parsedFriendId = friendId == null || friendId.isEmpty

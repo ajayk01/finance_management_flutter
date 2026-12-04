@@ -67,14 +67,19 @@ class SplitwiseSessionService {
     required Future<void> Function() reauthenticate,
   }) async {
     var response = await send(await _headers());
-    if (response.statusCode != 403) return response;
+    if (!_isAuthFailure(response)) return response;
 
     await clear();
     await reauthenticate();
     response = await send(await _headers());
-    if (response.statusCode == 403) await clear();
+    if (_isAuthFailure(response)) await clear();
     return response;
   }
+
+  /// Splitwise answers 401 for an expired or invalid session and 403 for a
+  /// rejected CSRF token; both need a fresh sign-in.
+  static bool _isAuthFailure(http.Response response) =>
+      response.statusCode == 401 || response.statusCode == 403;
 
   Future<Map<String, String>> _headers() async {
     final cookie = await _storage.read(key: _cookieKey);

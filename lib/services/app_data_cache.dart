@@ -184,7 +184,6 @@ class AppDataCache {
       if (!_accountsLoaded) refreshAccounts(),
       if (!_categoriesLoaded) refreshCategories(),
       if (!_capsLoaded) refreshCaps(),
-      if (!_groupsLoaded) refreshGroups(),
     ]);
   }
 
@@ -225,6 +224,8 @@ class AppDataCache {
     }
   }
 
+  /// Loads Splitwise groups. Unlike the other refreshers this rethrows, so a
+  /// Splitwise failure reaches the caller instead of leaving stale groups.
   Future<void> refreshGroups({Future<void> Function()? reauthenticate}) async {
     try {
       final groups = await _splitwiseRouteService.getGroupsWithMembers(
@@ -233,8 +234,15 @@ class AppDataCache {
       _splitwiseGroups = groups;
       _groupsLoaded = true;
     } catch (e) {
+      _splitwiseGroups = [];
+      _groupsLoaded = false;
       debugPrint('[AppDataCache] refreshGroups failed: $e');
+      rethrow;
     }
+  }
+
+  Future<void> ensureGroups({Future<void> Function()? reauthenticate}) async {
+    if (!_groupsLoaded) await refreshGroups(reauthenticate: reauthenticate);
   }
 
   // ─── Ensure loaded (load from cache if not yet loaded) ────
