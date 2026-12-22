@@ -17,6 +17,25 @@ class ApiService {
 
   String? _sessionCookie;
 
+  // Login runs lazily, on the first API call, instead of at app launch.
+  static const _username = 'Ajay';
+  static const _password = '1q2w3e4r5t-';
+  Future<void>? _sessionFuture;
+
+  /// Logs in once if there is no session yet. Concurrent callers share the
+  /// same login; a failed login is retried on the next call.
+  Future<void> ensureSession() {
+    if (_sessionCookie == null) loadCookie();
+    if (_sessionCookie != null) return Future.value();
+    return _sessionFuture ??= login(_username, _password).then<void>(
+      (_) {},
+      onError: (Object error) {
+        _sessionFuture = null;
+        throw error;
+      },
+    );
+  }
+
   Map<String, String> get _headers {
     final h = <String, String>{'Content-Type': 'application/json'};
     if (_sessionCookie != null) h['Cookie'] = _sessionCookie!;
@@ -69,7 +88,15 @@ class ApiService {
     final uri = Uri.parse('$baseUrl$endpoint')
         .replace(queryParameters: params);
     debugPrint('[API GET] $uri');
-    final response = await _client.get(uri, headers: _headers);
+    await ensureSession();
+    var response = await _client.get(uri, headers: _headers);
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      // Session expired: log in again and retry once.
+      _sessionCookie = null;
+      _sessionFuture = null;
+      await ensureSession();
+      response = await _client.get(uri, headers: _headers);
+    }
     debugPrint('[API GET] $endpoint → ${response.statusCode}');
     if (response.statusCode == 200) 
     {

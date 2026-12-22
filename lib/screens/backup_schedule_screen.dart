@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../services/backup_scheduler_service.dart';
+import 'pending_backups_screen.dart';
 
 class BackupScheduleScreen extends StatefulWidget {
   const BackupScheduleScreen({super.key});
@@ -23,6 +24,7 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
   String? _lastStatus;
   String? _lastError;
   String? _lastBackupPath;
+  int _pendingCount = 0;
 
   @override
   void initState() {
@@ -32,6 +34,7 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
 
   Future<void> _loadSnapshot() async {
     setState(() => _loading = true);
+    final pending = await _service.loadPendingBackups();
     final snapshot = await _service.loadSnapshot();
     if (!mounted) {
       return;
@@ -45,7 +48,24 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
       _lastStatus = snapshot.lastStatus;
       _lastError = snapshot.lastError;
       _lastBackupPath = snapshot.lastBackupPath;
+      _pendingCount = pending.length;
       _loading = false;
+    });
+  }
+
+  Future<void> _openPendingBackups() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const PendingBackupsScreen()),
+    );
+    final pending = await _service.loadPendingBackups();
+    final snapshot = await _service.loadSnapshot();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _pendingCount = pending.length;
+      _lastStatus = snapshot.lastStatus;
     });
   }
 
@@ -145,6 +165,7 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
     setState(() => _runningNow = true);
     final snapshotBefore = await _service.loadSnapshot();
     await _service.runBackupNow();
+    final pending = await _service.loadPendingBackups();
     final snapshot = await _service.loadSnapshot();
     if (!mounted) {
       return;
@@ -158,6 +179,7 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
       _lastStatus = snapshot.lastStatus;
       _lastError = snapshot.lastError;
       _lastBackupPath = snapshot.lastBackupPath;
+      _pendingCount = pending.length;
       _runningNow = false;
     });
 
@@ -236,7 +258,7 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
                         onChanged: _saving ? null : _toggleEnabled,
                         title: const Text('Enable scheduled backups'),
                         subtitle: const Text(
-                            'Runs MySQL backup automatically at one or more times each day.'),
+                            "Backs up this device's data automatically at one or more times each day."),
                       ),
                       const Divider(height: 1),
                       if (_times.isEmpty)
@@ -292,6 +314,17 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
                       ListTile(
                         title: const Text('Last run'),
                         subtitle: Text(_formatDateTime(_lastRunAt)),
+                      ),
+                      const Divider(height: 1),
+                      ListTile(
+                        title: const Text('Not uploaded backups'),
+                        subtitle: Text(
+                          _pendingCount == 0
+                              ? 'None waiting for Google Drive'
+                              : '$_pendingCount waiting for Google Drive',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: _openPendingBackups,
                       ),
                     ],
                   ),
@@ -376,7 +409,7 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Daily MySQL backup',
+            'Daily backup',
             style: TextStyle(
               color: Colors.white,
               fontSize: 22,

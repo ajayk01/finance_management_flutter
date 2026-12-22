@@ -25,10 +25,7 @@ class GoogleDriveBackupService {
   );
 
   Future<void> authorizeInteractive() async {
-    var account = _googleSignIn.currentUser;
-    account ??= await _googleSignIn.signInSilently();
-    account ??= await _googleSignIn.signIn();
-
+    final account = await _resolveAccount(allowInteractiveSignIn: true);
     if (account == null) {
       throw StateError('Google sign-in was cancelled.');
     }
@@ -38,7 +35,6 @@ class GoogleDriveBackupService {
     if (authorization == null || authorization.trim().isEmpty) {
       throw StateError('Google authorization token not available.');
     }
-    await _saveSessionState(account.email);
   }
 
   Future<bool> hasSavedSession() async {

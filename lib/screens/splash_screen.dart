@@ -4,8 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:firebase_core/firebase_core.dart';
 import '../services/backup_scheduler_service.dart';
-import '../services/api_service.dart';
+import '../services/mysql_service.dart';
 import '../services/notification_service.dart';
+import 'import_backup_screen.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -30,8 +31,8 @@ class _SplashScreenState extends State<SplashScreen> {
       await _initFirebase();
       await _initNotifications();
 
-      // Start auth in background, but we'll wait for it if needed
-      final authFuture = _initAuth();
+      // The finance API login is no longer done here: it happens the first
+      // time a finance screen calls the API (see ApiService).
 
       if (mounted) {
         // Give notification service a brief moment to load pending notification data
@@ -45,10 +46,6 @@ class _SplashScreenState extends State<SplashScreen> {
         debugPrint('[SplashScreen] Pending notification check: $hasPendingNotification');
         
         if (hasPendingNotification) {
-          // IMPORTANT: Wait for auth to complete before processing notification
-          debugPrint('[SplashScreen] Waiting for auth before processing notification...');
-          await authFuture;
-          
           // CRITICAL: Replace splash screen with home first to prevent coming back to splash
           // This ensures navigation stack is [HomeScreen, AddTransactionScreen, ...]
           // instead of [SplashScreen, AddTransactionScreen, ...] which would loop
@@ -67,16 +64,20 @@ class _SplashScreenState extends State<SplashScreen> {
           });
         } else {
           // No pending notification, go to home screen normally
-          // Auth continues in background
           debugPrint('[SplashScreen] No pending notification, showing net worth...');
+          final hasData = await MySqlService().hasDatabase();
           if (mounted) {
-            Navigator.of(context).pushReplacementNamed('/networth');
+            if (hasData) {
+              Navigator.of(context).pushReplacementNamed('/networth');
+            } else {
+              Navigator.of(context).pushReplacement(MaterialPageRoute(
+                builder: (_) => const ImportBackupScreen(isFirstRun: true),
+              ));
+            }
           }
           WidgetsBinding.instance.addPostFrameCallback((_) {
             NotificationService.instance.markNavigationReady();
           });
-          // Let auth finish in background
-          unawaited(authFuture);
         }
       }
     } catch (e) {
@@ -103,35 +104,6 @@ class _SplashScreenState extends State<SplashScreen> {
       debugPrint('Notifications initialized');
     } catch (e) {
       debugPrint('Notifications init failed: $e');
-    }
-  }
-
-  Future<void> _initAuth() async {
-    try {
-      final api = ApiService();
-      await api.loadCookie();
-      debugPrint('Cookie loaded');
-
-      bool isLoggedIn = false;
-      try {
-        final session = await api.checkSession();
-        isLoggedIn = session['isLoggedIn'] == true;
-        debugPrint('Session checked: isLoggedIn=$isLoggedIn');
-      } catch (e) {
-        debugPrint('Session check failed: $e');
-      }
-
-      // Only login if not already logged in
-      if (!isLoggedIn) {
-        try {
-          await api.login('Ajay', '1q2w3e4r5t-');
-          debugPrint('Auto-login successful');
-        } catch (e) {
-          debugPrint('Auto-login failed: $e');
-        }
-      }
-    } catch (e) {
-      debugPrint('Auth init error: $e');
     }
   }
 

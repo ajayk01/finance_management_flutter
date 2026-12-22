@@ -225,8 +225,7 @@ class SplitwiseRouteService {
         throw StateError('No unpaid Splitwise expenses to settle');
       }
 
-      await _mySqlService.executeWriteQuery('START TRANSACTION');
-      try {
+      await _mySqlService.inTransaction(() async {
         final localSplitRows = splitRows.whereType<Map>().where(
               (row) => parseInt(row['TRANSACTION_ID']) != null,
             );
@@ -341,11 +340,7 @@ class SplitwiseRouteService {
             );
           }
         }
-        await _mySqlService.executeWriteQuery('COMMIT');
-      } catch (_) {
-        await _mySqlService.executeWriteQuery('ROLLBACK');
-        rethrow;
-      }
+      });
     } finally {
       await _mySqlService.disconnect();
     }

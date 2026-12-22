@@ -205,7 +205,7 @@ class _CardDetailsView extends StatelessWidget {
           children: [
             const _FieldLabel('CARD NUMBER'),
             _BigValue(
-              number == null ? '••••  ••••  ••••  ••••' : _groupDigits(number),
+              number == null ? '••••  ••••  ••••  ••••' : groupCardDigits(number),
               onLongPress:
                   number == null ? null : () => copy('Card number', number),
             ),
@@ -425,7 +425,7 @@ class _Field extends StatelessWidget {
 }
 
 /// "4111111111111111" -> "4111  1111  1111  1111" (AMEX: 4-6-5).
-String _groupDigits(String d) {
+String groupCardDigits(String d) {
   final groups = RegExp(r'^3[47]').hasMatch(d) ? [4, 6, 5] : [4, 4, 4, 4, 3];
   final parts = <String>[];
   var i = 0;

@@ -11,6 +11,8 @@ import 'add_account_screen.dart';
 import 'add_card_details_screen.dart';
 import 'add_combined_reward_cap_screen.dart';
 import 'add_credit_cap_screen.dart';
+import 'credit_card_monthly_rewards_screen.dart';
+import 'credit_card_statement_screen.dart';
 import 'pay_cc_bill_screen.dart';
 import 'reward_redemption_setup_screen.dart';
 import 'reward_point_redemption_screen.dart';
@@ -524,6 +526,13 @@ class _CreditCardAccountDetailsScreenState
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(20),
         children: [
+          if (details.rewardPoints != null) ...[
+            _RewardPointsPanel(
+              points: details.rewardPoints!,
+              methods: details.redemptionMethods,
+            ),
+            const SizedBox(height: 24),
+          ],
           InkWell(
             onTap: openTotals,
             child: const Row(children: [
@@ -577,8 +586,102 @@ class _CreditCardAccountDetailsScreenState
                 ]),
               ],
             )),
+          const SizedBox(height: 24),
+          const _Heading('Monthly rewards'),
+          const SizedBox(height: 10),
+          // Keyed to the loaded details so pull-to-refresh reloads it too.
+          MonthlyRewardsPreview(key: ObjectKey(details), card: widget.card),
+          const SizedBox(height: 24),
+          const _Heading('Statement'),
+          const SizedBox(height: 10),
+          _Panel(
+            child: InkWell(
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => CreditCardStatementScreen(card: widget.card),
+                ),
+              ),
+              child: const Row(children: [
+                Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFDC2626)),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('View statement',
+                          style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF1E293B))),
+                      SizedBox(height: 2),
+                      Text('Upload a statement PDF and compare it with the DB',
+                          style: TextStyle(
+                              fontSize: 12, color: Color(0xFF6B7280))),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right_rounded, color: Color(0xFF2563EB)),
+              ]),
+            ),
+          ),
         ],
       ),
+    );
+  }
+}
+
+/// The card's current reward point balance (CreditCardDetails), with its
+/// value through the best-paying redemption method when one is set up.
+class _RewardPointsPanel extends StatelessWidget {
+  const _RewardPointsPanel({required this.points, required this.methods});
+  final double points;
+  final List<RewardRedemptionMethod> methods;
+
+  @override
+  Widget build(BuildContext context) {
+    final best = methods.isEmpty
+        ? null
+        : methods.reduce((a, b) => b.valuePerPoint > a.valuePerPoint ? b : a);
+    final text = points == points.roundToDouble()
+        ? NumberFormat.decimalPattern('en_IN').format(points)
+        : points.toStringAsFixed(2);
+    return _Panel(
+      child: Row(children: [
+        Container(
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: const Color(0xFF7C3AED).withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Icon(Icons.stars_rounded, color: Color(0xFF7C3AED)),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Reward points',
+                  style: TextStyle(fontSize: 13, color: Color(0xFF6B7280))),
+              const SizedBox(height: 2),
+              Text(text,
+                  style: const TextStyle(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF7C3AED))),
+              if (best != null && best.valuePerPoint > 0)
+                Text(
+                  'Worth ${formatINR(points * best.valuePerPoint.toDouble())} '
+                  'via ${best.name} '
+                  '(${formatINR(best.valuePerPoint.toDouble())}/pt)',
+                  style:
+                      const TextStyle(fontSize: 12, color: Color(0xFF6B7280)),
+                ),
+            ],
+          ),
+        ),
+      ]),
     );
   }
 }

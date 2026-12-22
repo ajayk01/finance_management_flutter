@@ -1,49 +1,20 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' show max;
+import 'dart:isolate';
 
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:mysql_client/exception.dart';
-import 'package:mysql_client/mysql_client.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'local_db/local_database.dart';
+
+export 'local_db/local_database.dart' show ImportSummary;
+
+/// The database lives on this device, so there is nothing to configure.
+/// Kept so that callers can go on passing a config to [MySqlService].
 class MySqlConfig {
-  const MySqlConfig({
-    required this.host,
-    required this.port,
-    required this.secure,
-    required this.userName,
-    required this.password,
-    required this.databaseName,
-  });
+  const MySqlConfig();
 
-  final String host;
-  final int port;
-  final bool secure;
-  final String userName;
-  final String password;
-  final String databaseName;
-
-  static MySqlConfig fromDotEnv() {
-    final env = dotenv.env;
-    return MySqlConfig(
-      host: env['MYSQL_HOST'] ?? '',
-      port: int.tryParse(env['MYSQL_PORT'] ?? '3306') ?? 3306,
-      secure: (env['MYSQL_SECURE'] ?? 'true').toLowerCase() == 'true',
-      userName: env['MYSQL_USER'] ?? '',
-      password: env['MYSQL_PASSWORD'] ?? '',
-      databaseName: env['MYSQL_DATABASE'] ?? '',
-    );
-  }
-
-  List<String> missingKeys() {
-    final missing = <String>[];
-    if (host.trim().isEmpty) missing.add('MYSQL_HOST');
-    if (userName.trim().isEmpty) missing.add('MYSQL_USER');
-    if (password.trim().isEmpty) missing.add('MYSQL_PASSWORD');
-    if (databaseName.trim().isEmpty) missing.add('MYSQL_DATABASE');
-    return missing;
-  }
+  static MySqlConfig fromDotEnv() => const MySqlConfig();
 }
 
 abstract interface class SqlTransaction {
@@ -62,32 +33,35 @@ class SqlCommitUnconfirmedException implements Exception {
       'and transactions before trying again. ($cause)';
 }
 
+/// No backup has been imported yet.
+class LocalDatabaseMissingException implements Exception {
+  const LocalDatabaseMissingException();
+
+  @override
+  String toString() => 'There is no data on this device yet. Open '
+      'More Options > Import Backup and choose a .sql backup.';
+}
+
 class _SqlTransaction implements SqlTransaction {
-  _SqlTransaction(this._connection);
-  final MySQLConnection _connection;
+  const _SqlTransaction(this._service);
+  final MySqlService _service;
 
   @override
   Future<List<Map<String, dynamic>>> read(String query,
-      [Map<String, dynamic>? params]) async {
-    final result = await _connection
-        .execute(query, params)
-        .timeout(const Duration(seconds: 30));
-    return result.rows
-        .map((row) => <String, dynamic>{
-              for (final column in result.cols)
-                column.name: row.typedColByName<dynamic>(column.name),
-            })
-        .toList();
-  }
+          [Map<String, dynamic>? params]) =>
+      _service._run(query, params);
 
   @override
-  Future<void> write(String query, [Map<String, dynamic>? params]) async {
-    await _connection
-        .execute(query, params)
-        .timeout(const Duration(seconds: 30));
-  }
+  Future<void> write(String query, [Map<String, dynamic>? params]) =>
+      _service._run(query, params);
 }
 
+/// Marks the code running inside one database transaction.
+class _TransactionScope {
+  bool active = true;
+}
+
+/// Runs the app's MySQL queries on the on-device database.
 class MySqlService {
   static final MySqlService _instance = MySqlService._internal();
 
@@ -95,638 +69,165 @@ class MySqlService {
 
   MySqlService._internal();
 
-  static const _pingTimeout = Duration(seconds: 3);
-  static const _connectTimeout = Duration(seconds: 12);
-  static const _queryTimeout = Duration(seconds: 30);
-  static const _idleBeforePing = Duration(seconds: 15);
+  static const _fileName = 'finance.db';
 
-  MySQLConnection? _conn;
-  MySqlConfig? _lastConfig;
-  Future<void>? _connecting;
-  DateTime _lastActivity = DateTime.fromMillisecondsSinceEpoch(0);
+  String? _directory;
+  LocalDatabase? _db;
 
-  Future<void> _reconnectIfNeeded() async {
-    final config = _lastConfig;
-    if (config == null) {
-      throw StateError('MySQL config is not available for reconnect.');
-    }
-    await disconnect();
-    await connect(config);
+  /// Completes when the last queued operation is done.
+  Future<void> _queue = Future.value();
+
+  Future<String> _databasePath() async {
+    final directory = _directory ??=
+        (await getApplicationSupportDirectory()).path;
+    await Directory(directory).create(recursive: true);
+    return '$directory/$_fileName';
   }
 
-  String _escapeIdentifier(String value) => value.replaceAll('`', '``');
+  /// Whether a backup has been imported on this device.
+  Future<bool> hasDatabase() async => File(await _databasePath()).exists();
 
-  String _escapeSqlString(String value) {
-    return value
-        .replaceAll('\\', '\\\\')
-        .replaceAll("'", "\\'")
-        .replaceAll('\n', '\\n')
-        .replaceAll('\r', '\\r');
+  Future<void> connect([MySqlConfig config = const MySqlConfig()]) async {
+    await _open();
   }
 
-  String _toSqlLiteral(dynamic value) {
-    if (value == null) {
-      return 'NULL';
-    }
-    if (value is num) {
-      return value.toString();
-    }
-    if (value is bool) {
-      return value ? '1' : '0';
-    }
-    if (value is List<int>) {
-      final hex =
-          value.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
-      return '0x$hex';
-    }
-
-    return "'${_escapeSqlString(value.toString())}'";
+  Future<LocalDatabase> _open() async {
+    final path = await _databasePath();
+    if (_db case final db?) return db;
+    if (!File(path).existsSync()) throw const LocalDatabaseMissingException();
+    return _db = LocalDatabase.open(path);
   }
 
-  Map<String, dynamic> _rowToMap(
-    IResultSet result,
-    dynamic row,
-  ) {
-    final map = <String, dynamic>{};
-    for (final col in result.cols) {
-      map[col.name] = row.typedColByName<dynamic>(col.name);
-    }
-    return map;
-  }
+  /// The local connection stays open: closing it would break other screens'
+  /// running transactions and gains nothing.
+  Future<void> disconnect() async {}
 
-  Future<void> connect(MySqlConfig config) {
-    final missing = config.missingKeys();
-    if (missing.isNotEmpty) {
-      throw ArgumentError('Missing MySQL config keys: ${missing.join(', ')}');
-    }
+  /// Runs [action] when no other operation or transaction is running. Code
+  /// already inside a transaction goes straight ahead.
+  Future<T> _exclusive<T>(Future<T> Function() action) async {
+    final scope = Zone.current[this];
+    if (scope is _TransactionScope && scope.active) return action();
 
-    _lastConfig = config;
-    // Parallel callers share one attempt instead of opening duplicate sockets.
-    return _connecting ??=
-        _openIfNeeded(config).whenComplete(() => _connecting = null);
-  }
-
-  Future<void> _openIfNeeded(MySqlConfig config) async {
-    final existing = _conn;
-    if (existing != null) {
-      // A recently used socket is healthy; pinging a busy one would wrongly time out.
-      if (DateTime.now().difference(_lastActivity) < _idleBeforePing) return;
-      try {
-        await existing.execute('SELECT 1').timeout(_pingTimeout);
-        _lastActivity = DateTime.now();
-        return;
-      } catch (_) {
-        // The OS may have killed the socket while backgrounded.
-        _dropConnection(existing);
-      }
-    }
-
-    final connection = await MySQLConnection.createConnection(
-      host: config.host,
-      port: config.port,
-      userName: config.userName,
-      password: config.password,
-      databaseName: config.databaseName,
-      secure: config.secure,
-    );
-
-    await connection.connect(timeoutMs: 10000).timeout(_connectTimeout);
-    _conn = connection;
-    _lastActivity = DateTime.now();
-  }
-
-  /// Drop the socket so the next query reconnects instead of waiting on a stale one.
-  void invalidateConnection() {
-    final conn = _conn;
-    if (conn != null) _dropConnection(conn);
-  }
-
-  /// Like [invalidateConnection], but leaves a socket that was just used alone.
-  void invalidateIfIdle(Duration idle) {
-    if (DateTime.now().difference(_lastActivity) >= idle) {
-      invalidateConnection();
-    }
-  }
-
-  Future<void> disconnect() async => invalidateConnection();
-
-  /// Runs [body] between START TRANSACTION and COMMIT on this (shared)
-  /// connection, rolling back and rethrowing on error. Use [runTransaction]
-  /// instead when the work must be isolated on its own connection.
-  Future<T> inTransaction<T>(Future<T> Function() body) async {
-    await executeWriteQuery('START TRANSACTION');
+    final previous = _queue;
+    final done = Completer<void>();
+    _queue = done.future;
+    await previous;
     try {
-      final result = await body();
-      await executeWriteQuery('COMMIT');
-      return result;
-    } catch (_) {
-      await executeWriteQuery('ROLLBACK');
-      rethrow;
-    }
-  }
-
-  Future<void> runTransaction(
-    MySqlConfig config,
-    Future<void> Function(SqlTransaction) action,
-  ) async {
-    final missing = config.missingKeys();
-    if (missing.isNotEmpty) {
-      throw ArgumentError('Missing MySQL config keys: ${missing.join(', ')}');
-    }
-    // A separate connection keeps other screens' queries outside this transaction.
-    final connection = await MySQLConnection.createConnection(
-      host: config.host,
-      port: config.port,
-      userName: config.userName,
-      password: config.password,
-      databaseName: config.databaseName,
-      secure: config.secure,
-    );
-    try {
-      await connection.connect(timeoutMs: 10000).timeout(_connectTimeout);
-      await connection.execute('START TRANSACTION').timeout(_queryTimeout);
-      try {
-        await action(_SqlTransaction(connection));
-      } catch (error, stack) {
-        try {
-          await connection.execute('ROLLBACK').timeout(_queryTimeout);
-        } catch (rollbackError) {
-          stderr.writeln('Reward transaction rollback failed: $rollbackError');
-        }
-        Error.throwWithStackTrace(error, stack);
-      }
-      try {
-        await connection.execute('COMMIT').timeout(_queryTimeout);
-      } catch (error) {
-        throw SqlCommitUnconfirmedException(error);
-      }
+      return await action();
     } finally {
-      try {
-        await connection.close().timeout(const Duration(seconds: 2));
-      } catch (closeError) {
-        stderr.writeln(
-            'Unable to close redemption transaction connection: $closeError');
-      }
+      done.complete();
     }
   }
 
-  /// Forget [conn] now and close it in the background; a dead socket can hang close().
-  void _dropConnection(MySQLConnection conn) {
-    if (identical(_conn, conn)) _conn = null;
-    unawaited(
-      conn.close().timeout(const Duration(seconds: 2)).catchError((_) {}),
-    );
-  }
-
-  Future<IResultSet> _execute(
-    MySQLConnection conn,
-    String query,
-    Map<String, dynamic>? params, {
-    required bool retryable,
-  }) async {
-    try {
-      final result = await conn.execute(query, params).timeout(_queryTimeout);
-      _lastActivity = DateTime.now();
-      return result;
-    } on TimeoutException {
-      _dropConnection(conn);
-      if (retryable) {
-        throw MySQLClientException('connection closed: query timed out');
-      }
-      rethrow;
-    }
-  }
+  Future<List<Map<String, dynamic>>> _run(
+    String query, [
+    Map<String, dynamic>? params,
+  ]) =>
+      _exclusive(() async => (await _open()).execute(query, params));
 
   Future<Map<String, dynamic>> executeReadQuery(
     String query, [
     Map<String, dynamic>? params,
-  ]) async {
-    try {
-      final conn = _conn;
-      if (conn == null) {
-        throw StateError(
-            'MySQL connection is not initialized. Call connect() first.');
-      }
-
-      final result = await _execute(conn, query, params, retryable: true);
-
-      final rows = result.rows.map((row) {
-        final map = <String, dynamic>{};
-        for (final col in result.cols) {
-          map[col.name] = row.typedColByName<dynamic>(col.name);
-        }
-        return map;
-      }).toList();
-
-      return {'rows': rows};
-    } on MySQLClientException catch (error) {
-      if (error.message.contains('connection closed') && _lastConfig != null) {
-        await _reconnectIfNeeded();
-        final conn = _conn;
-        if (conn == null) {
-          throw StateError('MySQL reconnect failed.');
-        }
-        final result = await _execute(conn, query, params, retryable: false);
-        final rows = result.rows.map((row) {
-          final map = <String, dynamic>{};
-          for (final col in result.cols) {
-            map[col.name] = row.typedColByName<dynamic>(col.name);
-          }
-          return map;
-        }).toList();
-        return {'rows': rows};
-      }
-      rethrow;
-    }
-  }
+  ]) async =>
+      {'rows': await _run(query, params)};
 
   Future<void> executeWriteQuery(
     String query, [
     Map<String, dynamic>? params,
   ]) async {
-    try {
-      final conn = _conn;
-      if (conn == null) {
-        throw StateError(
-            'MySQL connection is not initialized. Call connect() first.');
-      }
-
-      // A timed-out write is not retried: it may already have been applied.
-      await _execute(conn, query, params, retryable: false);
-    } on MySQLClientException catch (error) {
-      if (error.message.contains('connection closed') && _lastConfig != null) {
-        await _reconnectIfNeeded();
-        final conn = _conn;
-        if (conn == null) {
-          throw StateError('MySQL reconnect failed.');
-        }
-        await _execute(conn, query, params, retryable: false);
-        return;
-      }
-      rethrow;
-    }
+    await _run(query, params);
   }
 
-  Future<List<String>> _loadTriggerDefinitions(MySQLConnection conn) async {
-    final result = await conn.execute('SHOW TRIGGERS');
-    final definitions = <String>[];
+  /// Runs [body] in a database transaction, rolling back and rethrowing on
+  /// error. Queries from outside [body] wait until it is finished. Inside
+  /// another transaction, [body] becomes part of that one.
+  Future<T> inTransaction<T>(Future<T> Function() body) {
+    final outer = Zone.current[this];
+    if (outer is _TransactionScope && outer.active) return body();
 
-    String asString(dynamic value) => value?.toString().trim() ?? '';
-
-    for (final row in result.rows) {
-      final triggerMeta = _rowToMap(result, row);
-      final triggerName = asString(triggerMeta['Trigger']);
-      if (triggerName.isEmpty) {
-        continue;
-      }
-
-      var timing = asString(triggerMeta['Timing']);
-      var event = asString(triggerMeta['Event']);
-      var table = asString(triggerMeta['Table']);
-      var sql = asString(triggerMeta['Statement']);
-      var definer = asString(triggerMeta['Definer']);
-
-      final escapedTriggerName = _escapeIdentifier(triggerName);
+    return _exclusive(() async {
+      final db = await _open();
+      final scope = _TransactionScope();
+      db.execute('START TRANSACTION');
       try {
-        final createResult =
-            await conn.execute('SHOW CREATE TRIGGER `$escapedTriggerName`');
-        if (createResult.rows.isNotEmpty) {
-          final createMeta = _rowToMap(createResult, createResult.rows.first);
-
-          final createSql =
-              asString(createMeta['SQL Original Statement']).isNotEmpty
-                  ? asString(createMeta['SQL Original Statement'])
-                  : asString(createMeta['Statement']).isNotEmpty
-                      ? asString(createMeta['Statement'])
-                      : asString(createMeta['Create Trigger']);
-
-          if (createSql.isNotEmpty) {
-            sql = createSql;
-          }
-          if (timing.isEmpty) {
-            timing = asString(createMeta['Timing']);
-          }
-          if (event.isEmpty) {
-            event = asString(createMeta['Event']);
-          }
-          if (table.isEmpty) {
-            table = asString(createMeta['Table']);
-          }
-          if (definer.isEmpty) {
-            definer = asString(createMeta['Definer']);
-          }
-        }
+        final result = await runZoned(body, zoneValues: {this: scope});
+        db.execute('COMMIT');
+        return result;
       } catch (_) {
-        // Fallback to SHOW TRIGGERS metadata when SHOW CREATE TRIGGER varies by server.
+        db.execute('ROLLBACK');
+        rethrow;
+      } finally {
+        scope.active = false;
       }
-
-      if (sql.isEmpty || timing.isEmpty || event.isEmpty || table.isEmpty) {
-        continue;
-      }
-
-      final definerClause = definer.isEmpty ? '' : 'DEFINER=$definer ';
-
-      definitions.add(
-        'CREATE ${definerClause}TRIGGER `${_escapeIdentifier(triggerName)}` '
-        '${timing.toUpperCase()} ${event.toUpperCase()} '
-        'ON `${_escapeIdentifier(table)}` FOR EACH ROW $sql;',
-      );
-    }
-
-    return definitions;
+    });
   }
 
-  Future<List<String>> _loadRoutineDefinitions(MySQLConnection conn) async {
-    final result = await conn.execute(
-      'SELECT ROUTINE_NAME, ROUTINE_TYPE FROM INFORMATION_SCHEMA.ROUTINES '
-      'WHERE ROUTINE_SCHEMA = DATABASE() ORDER BY ROUTINE_TYPE, ROUTINE_NAME',
-    );
-    final definitions = <String>[];
+  Future<void> runTransaction(
+    MySqlConfig config,
+    Future<void> Function(SqlTransaction) action,
+  ) =>
+      inTransaction(() => action(_SqlTransaction(this)));
 
-    for (final row in result.rows) {
-      final routineName =
-          row.typedColByName<String>('ROUTINE_NAME')?.trim() ?? '';
-      final routineType =
-          row.typedColByName<String>('ROUTINE_TYPE')?.trim() ?? '';
-      if (routineName.isEmpty || routineType.isEmpty) {
-        continue;
+  /// Replaces all data on this device with the MySQL backup at [sqlPath].
+  /// The current data is untouched unless the whole backup loads.
+  Future<ImportSummary> importSqlBackup(String sqlPath) async {
+    final path = await _databasePath();
+    final incoming = '$path.import';
+    final summary = await _importInBackground(sqlPath, incoming);
+    await _exclusive(() async {
+      _db?.close();
+      _db = null;
+      // The old file's leftovers must not be applied to the new one.
+      for (final suffix in const ['-wal', '-shm']) {
+        final file = File('$path$suffix');
+        if (file.existsSync()) file.deleteSync();
       }
-
-      final safeType = routineType.toUpperCase();
-      final escapedRoutineName = _escapeIdentifier(routineName);
-      final createResult = await conn.execute(
-        'SHOW CREATE $safeType `$escapedRoutineName`',
-      );
-      if (createResult.rows.isEmpty) {
-        continue;
-      }
-
-      final createRow = createResult.rows.first;
-      final createColumnName =
-          safeType == 'PROCEDURE' ? 'Create Procedure' : 'Create Function';
-      final sql = createRow.typedColByName<String>(createColumnName) ?? '';
-      if (sql.isNotEmpty) {
-        definitions.add('$sql;');
-      }
-    }
-
-    return definitions;
+      File(incoming).renameSync(path);
+    });
+    return summary;
   }
 
-  Future<List<String>> _loadEventDefinitions(MySQLConnection conn) async {
-    final result = await conn.execute(
-      'SELECT EVENT_NAME FROM INFORMATION_SCHEMA.EVENTS '
-      'WHERE EVENT_SCHEMA = DATABASE() ORDER BY EVENT_NAME',
-    );
-    final definitions = <String>[];
+  // Static, so the isolate does not capture (and try to copy) the service.
+  static Future<ImportSummary> _importInBackground(
+          String sqlPath, String targetPath) =>
+      Isolate.run(() => LocalDatabase.importDump(sqlPath, targetPath));
 
-    for (final row in result.rows) {
-      final eventName = row.typedColByName<String>('EVENT_NAME')?.trim() ?? '';
-      if (eventName.isEmpty) {
-        continue;
-      }
-
-      final escapedEventName = _escapeIdentifier(eventName);
-      final createResult =
-          await conn.execute('SHOW CREATE EVENT `$escapedEventName`');
-      if (createResult.rows.isEmpty) {
-        continue;
-      }
-
-      final createRow = createResult.rows.first;
-      final sql = createRow.typedColByName<String>('Create Event') ?? '';
-      if (sql.isNotEmpty) {
-        definitions.add('$sql;');
-      }
-    }
-
-    return definitions;
-  }
-
+  /// Writes a MySQL `.sql` dump of the device's data and returns its path.
   Future<String> backupDatabaseWithMysqldump({
-    MySqlConfig? config,
     String? outputDirectoryPath,
     String fileNamePrefix = 'mysql_dump',
-    bool includeRoutines = true,
-    bool includeTriggers = true,
-    bool includeEvents = true,
-    void Function(double progress, String tableName)? onProgress,
   }) async {
-    final resolvedConfig = config ?? MySqlConfig.fromDotEnv();
-    final missing = resolvedConfig.missingKeys();
-    if (missing.isNotEmpty) {
-      throw ArgumentError('Missing MySQL config keys: ${missing.join(', ')}');
-    }
+    final path = await _databasePath();
+    if (!File(path).existsSync()) throw const LocalDatabaseMissingException();
+    final directory = Directory(outputDirectoryPath ??
+        (await getApplicationDocumentsDirectory()).path);
+    await directory.create(recursive: true);
 
-    var openedHere = false;
-    if (_conn == null) {
-      await connect(resolvedConfig);
-      openedHere = true;
-    }
+    final timestamp =
+        DateTime.now().toIso8601String().replaceAll(RegExp('[:.]'), '-');
+    final filePath = '${directory.path}/$fileNamePrefix-$timestamp.sql';
+    // Write under another name first: a half-written file is not a backup.
+    final partial = '$filePath.part';
+    await _dumpInBackground(path, partial);
+    await File(partial).rename(filePath);
+    return filePath;
+  }
 
-    final conn = _conn;
-    if (conn == null) {
-      throw StateError(
-        'MySQL connection is not initialized. Call connect() first.',
-      );
-    }
-
-    try {
-      final targetDirectory = outputDirectoryPath ??
-          (await getApplicationDocumentsDirectory()).path;
-      final directory = Directory(targetDirectory);
-      if (!await directory.exists()) {
-        await directory.create(recursive: true);
-      }
-
-      final timestamp = DateTime.now()
-          .toIso8601String()
-          .replaceAll(':', '-')
-          .replaceAll('.', '-');
-      final filePath = '${directory.path}/$fileNamePrefix-$timestamp.sql';
-
-      final tablesResult = await conn
-          .execute('SHOW FULL TABLES WHERE Table_type = \'BASE TABLE\'');
-      if (tablesResult.cols.isEmpty) {
-        throw StateError('Could not read table names from the database.');
-      }
-
-      final tableNameColumn = tablesResult.cols.first.name;
-      final tableRows = tablesResult.rows.toList();
-
-      // Row-count weighting is only needed when a progress callback is provided.
-      final approxRowCounts = <String, int>{};
-      if (onProgress != null) {
-        final statsResult = await conn.execute(
-          "SELECT TABLE_NAME, COALESCE(TABLE_ROWS, 0) AS row_count "
-          "FROM information_schema.TABLES "
-          "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'",
-        );
-        for (final row in statsResult.rows) {
-          final name = row.typedColByName<String>('TABLE_NAME') ?? '';
-          final raw = row.typedColByName<String>('row_count') ?? '0';
-          approxRowCounts[name] = int.tryParse(raw) ?? 0;
+  static Future<void> _dumpInBackground(String databasePath, String outPath) =>
+      Isolate.run(() {
+        final db = LocalDatabase.open(databasePath);
+        try {
+          db.dump(outPath);
+        } finally {
+          db.close();
         }
-      }
-      final totalWeight = tableRows.fold<int>(
-        0,
-        (sum, row) {
-          final name =
-              row.typedColByName<String>(tableNameColumn)?.trim() ?? '';
-          return sum + max(1, approxRowCounts[name] ?? 0);
-        },
-      );
-      var cumulativeWeight = 0;
+      });
 
-      final buffer = StringBuffer()
-        ..writeln('-- Database: ${resolvedConfig.databaseName}')
-        ..writeln('-- Generated at: ${DateTime.now().toIso8601String()}')
-        ..writeln('SET FOREIGN_KEY_CHECKS=0;')
-        ..writeln();
-
-      for (final tableRow in tableRows) {
-        final tableName =
-            tableRow.typedColByName<String>(tableNameColumn)?.trim() ?? '';
-        if (tableName.isEmpty) {
-          continue;
-        }
-
-        final escapedTableName = _escapeIdentifier(tableName);
-        final createTableResult =
-            await conn.execute('SHOW CREATE TABLE `$escapedTableName`');
-        if (createTableResult.rows.isEmpty) {
-          continue;
-        }
-
-        final createTableRow = createTableResult.rows.first;
-        final createSqlColumn = createTableResult.cols.length > 1
-            ? createTableResult.cols.elementAt(1).name
-            : createTableResult.cols.first.name;
-        final createSql =
-            createTableRow.typedColByName<String>(createSqlColumn) ?? '';
-
-        buffer
-          ..writeln('-- ----------------------------')
-          ..writeln('-- Table structure for `$tableName`')
-          ..writeln('-- ----------------------------')
-          ..writeln('DROP TABLE IF EXISTS `$escapedTableName`;')
-          ..writeln('$createSql;')
-          ..writeln();
-
-        final rowsResult =
-            await conn.execute('SELECT * FROM `$escapedTableName`');
-
-        final fetchedRows = rowsResult.rows.length;
-        cumulativeWeight += max(1, fetchedRows);
-        onProgress?.call(
-          totalWeight > 0
-              ? (cumulativeWeight / totalWeight).clamp(0.0, 1.0)
-              : 1.0,
-          tableName,
-        );
-
-        if (rowsResult.rows.isEmpty) {
-          continue;
-        }
-
-        // MySQL rejects explicit values for generated columns on INSERT, so
-        // leave them out of the dump; they are recomputed on restore.
-        final generatedResult = await conn.execute(
-          "SELECT COLUMN_NAME FROM information_schema.COLUMNS "
-          "WHERE TABLE_SCHEMA = DATABASE() "
-          "AND TABLE_NAME = '${tableName.replaceAll("'", "''")}' "
-          "AND EXTRA LIKE '%GENERATED%'",
-        );
-        final generatedColumns = {
-          for (final row in generatedResult.rows)
-            row.colAt(0)?.toString() ?? '',
-        };
-        final dumpCols = rowsResult.cols
-            .where((col) => !generatedColumns.contains(col.name))
-            .toList();
-
-        final columnNames = dumpCols
-            .map((col) => '`${_escapeIdentifier(col.name)}`')
-            .join(', ');
-
-        buffer
-          ..writeln('-- Dumping data for table `$tableName`')
-          ..writeln('INSERT INTO `$escapedTableName` ($columnNames) VALUES');
-
-        final rowLines = <String>[];
-        for (final row in rowsResult.rows) {
-          final rowMap = _rowToMap(rowsResult, row);
-          final values = dumpCols
-              .map((col) => _toSqlLiteral(rowMap[col.name]))
-              .join(', ');
-          rowLines.add('($values)');
-        }
-
-        buffer
-          ..writeln('${rowLines.join(',\n')};')
-          ..writeln();
-      }
-
-      if (includeTriggers) {
-        final triggerDefinitions = await _loadTriggerDefinitions(conn);
-        if (triggerDefinitions.isNotEmpty) {
-          buffer
-            ..writeln('-- Triggers')
-            ..writeln('DELIMITER \$\$');
-          for (final sql in triggerDefinitions) {
-            buffer
-              ..writeln('$sql \$\$')
-              ..writeln();
-          }
-          buffer
-            ..writeln('DELIMITER ;')
-            ..writeln();
-        }
-      }
-
-      if (includeRoutines) {
-        final routineDefinitions = await _loadRoutineDefinitions(conn);
-        if (routineDefinitions.isNotEmpty) {
-          buffer
-            ..writeln('-- Routines')
-            ..writeln('DELIMITER \$\$');
-          for (final sql in routineDefinitions) {
-            buffer
-              ..writeln('$sql \$\$')
-              ..writeln();
-          }
-          buffer
-            ..writeln('DELIMITER ;')
-            ..writeln();
-        }
-      }
-
-      if (includeEvents) {
-        final eventDefinitions = await _loadEventDefinitions(conn);
-        if (eventDefinitions.isNotEmpty) {
-          buffer
-            ..writeln('-- Events')
-            ..writeln('DELIMITER \$\$');
-          for (final sql in eventDefinitions) {
-            buffer
-              ..writeln('$sql \$\$')
-              ..writeln();
-          }
-          buffer
-            ..writeln('DELIMITER ;')
-            ..writeln();
-        }
-      }
-
-      buffer.writeln('SET FOREIGN_KEY_CHECKS=1;');
-
-      final file = File(filePath);
-      await file.writeAsString(buffer.toString());
-      return file.path;
-    } finally {
-      if (openedHere) {
-        await disconnect();
-      }
-    }
+  /// Uses the database in [directory] instead of the app's own.
+  @visibleForTesting
+  void useDirectory(String directory) {
+    _db?.close();
+    _db = null;
+    _directory = directory;
   }
 }

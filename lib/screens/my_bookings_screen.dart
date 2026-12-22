@@ -6,7 +6,8 @@ import '../services/pnr_status_service.dart';
 import '../widgets/booking_widgets.dart';
 import 'add_booking_screen.dart';
 
-/// IRCTC bookings: Upcoming (nearest journey pinned on top, the rest
+/// Train Tickets (IRCTC bookings), opened from the wallet's Tickets
+/// section: Upcoming (nearest journey pinned on top, the rest
 /// scrollable) and Old.
 class MyBookingsScreen extends StatefulWidget {
   const MyBookingsScreen({super.key});
@@ -64,7 +65,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
         backgroundColor: BookingColors.background,
         appBar: AppBar(
           title: const Text(
-            'My Bookings',
+            'Train Tickets',
             style: TextStyle(fontWeight: FontWeight.w700),
           ),
           backgroundColor: Colors.white,

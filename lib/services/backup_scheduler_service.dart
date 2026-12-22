@@ -67,6 +67,23 @@ class BackupScheduleSnapshot {
   final DateTime? lastRunAt;
 }
 
+/// A backup saved on this device that has not been uploaded to Google Drive.
+class PendingBackup {
+  const PendingBackup({
+    required this.path,
+    required this.exists,
+    required this.sizeBytes,
+    required this.modifiedAt,
+  });
+
+  final String path;
+  final bool exists;
+  final int sizeBytes;
+  final DateTime? modifiedAt;
+
+  String get name => path.split('/').last;
+}
+
 class BackupSchedulerService {
   BackupSchedulerService._();
 
@@ -114,6 +131,63 @@ class BackupSchedulerService {
       lastBackupPath: prefs.getString(_lastBackupPathKey),
       lastRunAt: _readDateTime(prefs.getString(_lastRunAtKey)),
     );
+  }
+
+  /// Returns the backups still waiting to be uploaded, newest first.
+  Future<List<PendingBackup>> loadPendingBackups() async {
+    final prefs = await SharedPreferences.getInstance();
+    // Scheduled backups update the queue from a separate isolate, so the values
+    // cached in this one may be stale.
+    await prefs.reload();
+
+    final paths =
+        _uniquePaths(prefs.getStringList(_pendingUploadPathsKey) ?? const []);
+    final backups = <PendingBackup>[];
+    // Paths are queued oldest first.
+    for (final path in paths.reversed) {
+      final stat = await FileStat.stat(path);
+      final exists = stat.type == FileSystemEntityType.file;
+      backups.add(PendingBackup(
+        path: path,
+        exists: exists,
+        sizeBytes: exists ? stat.size : 0,
+        modifiedAt: exists ? stat.modified : null,
+      ));
+    }
+    return backups;
+  }
+
+  /// Uploads one waiting backup and takes it off the upload queue.
+  ///
+  /// Call [GoogleDriveBackupService.authorizeInteractive] first, since this
+  /// never prompts for sign-in.
+  Future<void> uploadPendingBackup(String path) async {
+    await GoogleDriveBackupService.instance
+        .uploadBackupFile(filePath: path)
+        .timeout(const Duration(minutes: 10));
+
+    final prefs = await SharedPreferences.getInstance();
+    // Re-read the queue: a scheduled backup may have changed it meanwhile.
+    await prefs.reload();
+    final remaining = [
+      ...?prefs.getStringList(_pendingUploadPathsKey),
+    ]..removeWhere((pending) => pending.trim() == path);
+    if (remaining.isEmpty) {
+      await prefs.remove(_pendingUploadPathsKey);
+    } else {
+      await prefs.setStringList(_pendingUploadPathsKey, remaining);
+    }
+
+    // Replace a "deferred" status, but keep a failed backup's status visible.
+    final status = prefs.getString(_lastStatusKey) ?? '';
+    if (status.startsWith('Backup created')) {
+      await prefs.setString(
+        _lastStatusKey,
+        remaining.isEmpty
+            ? 'Backup created and uploaded to Google Drive'
+            : 'Backup created locally; ${remaining.length} pending upload to Google Drive',
+      );
+    }
   }
 
   Future<void> ensureSchedule() async {
@@ -331,6 +405,8 @@ class BackupSchedulerService {
           .backupDatabaseWithMysqldump()
           .timeout(const Duration(minutes: 15));
 
+      // Manual uploads change the queue from another isolate.
+      await prefs.reload();
       final pendingUploads =
           prefs.getStringList(_pendingUploadPathsKey) ?? const [];
       final uploadQueue = _uniquePaths([...pendingUploads, backupPath]);

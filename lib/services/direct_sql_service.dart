@@ -7,6 +7,7 @@ import 'package:finance_app/services/mysql_service.dart';
 import 'package:finance_app/utils/combined_reward_cap.dart';
 import 'package:finance_app/utils/linked_charges.dart';
 import 'package:finance_app/utils/statement_period.dart';
+import 'package:finance_app/utils/statement_reconciliation.dart';
 import 'package:finance_app/utils/value_parsing.dart';
 
 class ActiveAccountsResult {
@@ -34,6 +35,95 @@ class EncryptedCardDetails {
   final String validTo;
   final String cvv;
   final String paymentNetwork;
+}
+
+/// A saved card (credit card, or a bank account's debit card) for the Wallet.
+class WalletCard {
+  const WalletCard({
+    required this.accountName,
+    required this.isCredit,
+    required this.details,
+  });
+
+  final String accountName;
+  final bool isCredit;
+  final EncryptedCardDetails details;
+}
+
+/// DocumentMeta.TYPE values.
+abstract final class DocumentType {
+  /// A card-like document (ID card, licence, ...): free name / value fields.
+  static const card = 1;
+
+  /// A paper document: one field named [paperLinkField] holding its link.
+  static const paper = 2;
+
+  static const paperLinkField = 'LINK';
+}
+
+/// DocumentDetails.SIDE values: which side of the card a detail is on.
+abstract final class DocumentSide {
+  static const front = 1;
+  static const back = 2;
+}
+
+/// One row of DocumentMeta; [name] is encrypted.
+class WalletDocument {
+  const WalletDocument({
+    required this.id,
+    required this.name,
+    required this.type,
+    this.cardWidth,
+    this.cardHeight,
+    this.cardColor,
+  });
+
+  final int id;
+  final String name;
+  final int type;
+
+  /// Size of a card-type document's card, in percent of the width available
+  /// to it; null for papers and for cards saved without a layout.
+  final double? cardWidth;
+  final double? cardHeight;
+
+  /// Colour of the card as 0xAARRGGBB; null = the default colour.
+  final int? cardColor;
+
+  bool get isPaper => type == DocumentType.paper;
+}
+
+/// One row of DocumentDetails; [name] and [value] are encrypted.
+class EncryptedDocumentField {
+  const EncryptedDocumentField({
+    required this.name,
+    required this.value,
+    this.side = DocumentSide.front,
+    this.nameX,
+    this.nameY,
+    this.valueX,
+    this.valueY,
+    this.nameSize,
+    this.valueSize,
+  });
+
+  final String name;
+  final String value;
+
+  /// A [DocumentSide]: the side of the card this detail is on.
+  final int side;
+
+  /// Where the name and the value sit on the document's card, as fractions
+  /// (0 to 1) of its width and height; null when no layout was saved.
+  final double? nameX;
+  final double? nameY;
+  final double? valueX;
+  final double? valueY;
+
+  /// Text size of the name and of the value on the card (font size on a
+  /// 340-wide card; it scales with the card); null = the default sizes.
+  final double? nameSize;
+  final double? valueSize;
 }
 
 /// One row of BankAccountDetails; every value is encrypted.
@@ -137,6 +227,39 @@ class CapRewardEntry {
   final double rewards;
 }
 
+/// Reward points earned under one cap in one month.
+class MonthlyCapRewards {
+  const MonthlyCapRewards({
+    required this.capId,
+    required this.capName,
+    required this.points,
+    required this.transactions,
+  });
+
+  final int? capId;
+  final String capName;
+  final double points;
+  final int transactions;
+}
+
+/// A card's reward points and spends for one calendar month (IST).
+class MonthlyCardRewards {
+  const MonthlyCardRewards({
+    required this.month,
+    required this.spend,
+    required this.caps,
+  });
+
+  /// First day of the month.
+  final DateTime month;
+
+  /// Expenses paid from the card in the month.
+  final double spend;
+  final List<MonthlyCapRewards> caps;
+
+  double get points => caps.fold<double>(0, (sum, c) => sum + c.points);
+}
+
 class CreditCardDetailData {
   const CreditCardDetailData({
     required this.caps,
@@ -144,8 +267,12 @@ class CreditCardDetailData {
     required this.totalCharges,
     required this.totalIncome,
     this.hasStatementCaps = true,
+    this.rewardPoints,
   });
 
+  /// Current reward point balance (CreditCardDetails.CURRENT_REWARD_POINTS);
+  /// null when the card has no CreditCardDetails row.
+  final double? rewardPoints;
   final List<CreditCardCap> caps;
   final List<RewardRedemptionMethod> redemptionMethods;
   final double totalCharges;
@@ -421,6 +548,310 @@ ORDER BY t.DATE DESC, t.ID DESC
     }).toList();
   }
 
+  /// Every transaction on [creditCardId] dated (IST) from [start] to [end]
+  /// inclusive, with its reward points, for statement reconciliation.
+  static Future<List<StatementDbTransaction>> getCreditCardStatementTransactions(
+    String creditCardId, {
+    required DateTime start,
+    required DateTime end,
+  }) async {
+    final id = requirePositiveId(creditCardId, name: 'creditCardId');
+    const ist = Duration(hours: 5, minutes: 30);
+    int istMidnightMs(DateTime day) =>
+        DateTime.utc(day.year, day.month, day.day)
+            .subtract(ist)
+            .millisecondsSinceEpoch;
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT t.ID, t.DATE, t.AMOUNT, t.NOTES, t.TRANSCATION_TYPE,
+       t.FROM_ACCOUNT_ID, t.TO_ACCOUNT_ID, c.CATEGORY_NAME,
+       fa.ACCOUNT_NAME AS from_account_name,
+       ta.ACCOUNT_NAME AS to_account_name,
+       (SELECT COALESCE(SUM(cct.REWARDS), 0)
+          FROM CreditCardTransactions cct
+         WHERE cct.TRANSACTION_ID = t.ID) AS rewards,
+       (SELECT GROUP_CONCAT(DISTINCT cct.CAP_ID)
+          FROM CreditCardTransactions cct
+         WHERE cct.TRANSACTION_ID = t.ID) AS cap_ids
+FROM Transactions t
+LEFT JOIN Category c ON c.ID = t.CATEGORY_ID
+LEFT JOIN Accounts fa ON fa.ID = t.FROM_ACCOUNT_ID
+LEFT JOIN Accounts ta ON ta.ID = t.TO_ACCOUNT_ID
+WHERE (t.FROM_ACCOUNT_ID = :creditCardId OR t.TO_ACCOUNT_ID = :creditCardId)
+  AND t.DATE >= :startMs AND t.DATE < :endMs
+ORDER BY t.DATE, t.ID
+''', {
+      'creditCardId': id,
+      'startMs': istMidnightMs(start),
+      'endMs': istMidnightMs(end.add(const Duration(days: 1))),
+    });
+    return (result['rows'] as List).map((row) {
+      final data = Map<String, dynamic>.from(row as Map);
+      final istTime = DateTime.fromMillisecondsSinceEpoch(
+              parseDouble(data['DATE']).toInt(),
+              isUtc: true)
+          .add(ist);
+      final rawAmount = parseDouble(data['AMOUNT']);
+      // Money into the card: the card is the TO account, or a negative
+      // (refund) expense paid from it.
+      final isCredit = data['TO_ACCOUNT_ID']?.toString() == '$id' ||
+          (data['FROM_ACCOUNT_ID']?.toString() == '$id' && rawAmount < 0);
+      final type = _mapTransactionType(data['TRANSCATION_TYPE']);
+      final category = data['CATEGORY_NAME']?.toString();
+      final notes = data['NOTES']?.toString().trim() ?? '';
+      final counterparty = isCredit
+          ? data['from_account_name']?.toString()
+          : data['to_account_name']?.toString();
+      final fallback = type == 'transfer' && counterparty != null
+          ? (isCredit ? 'Transfer from $counterparty' : 'Transfer to $counterparty')
+          : (category ?? type);
+      return StatementDbTransaction(
+        id: data['ID'].toString(),
+        date: DateTime(istTime.year, istTime.month, istTime.day),
+        description: notes.isEmpty ? fallback : notes,
+        amount: rawAmount.abs(),
+        isCredit: isCredit,
+        rewards: parseDouble(data['rewards']),
+        type: type,
+        category: category,
+        capIds: {
+          for (final capId in (data['cap_ids']?.toString() ?? '').split(','))
+            if (int.tryParse(capId.trim()) != null) int.parse(capId.trim()),
+        },
+        chargesForId: baseIdFromChargesNote(notes),
+      );
+    }).toList();
+  }
+
+  /// Reward points per calendar month (IST) and cap for [creditCardId],
+  /// newest month first, with the month's card spend. Months with spends
+  /// but no points are included.
+  static Future<List<MonthlyCardRewards>> getCreditCardMonthlyRewards(
+      String creditCardId) async {
+    final id = requirePositiveId(creditCardId, name: 'creditCardId');
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    const month = "DATE_FORMAT(DATE_ADD(FROM_UNIXTIME(t.DATE / 1000), "
+        "INTERVAL 330 MINUTE), '%Y-%m')";
+    final points = await service.executeReadQuery('''
+SELECT $month AS month, cct.CAP_ID, cccd.CAP_NAME,
+       SUM(cct.REWARDS) AS points, COUNT(DISTINCT t.ID) AS txns
+FROM CreditCardTransactions cct
+JOIN Transactions t ON t.ID = cct.TRANSACTION_ID
+LEFT JOIN CreditCardCapDetails cccd ON cccd.ID = cct.CAP_ID
+WHERE cct.CREDIT_CARD_ID = :creditCardId
+GROUP BY month, cct.CAP_ID, cccd.CAP_NAME
+''', {'creditCardId': id});
+    final spends = await service.executeReadQuery('''
+SELECT $month AS month, SUM(t.AMOUNT) AS spend
+FROM Transactions t
+WHERE t.TRANSCATION_TYPE = 1 AND t.FROM_ACCOUNT_ID = :creditCardId
+GROUP BY month
+''', {'creditCardId': id});
+
+    final capsByMonth = <String, List<MonthlyCapRewards>>{};
+    for (final row in points['rows'] as List? ?? const <dynamic>[]) {
+      final data = Map<String, dynamic>.from(row as Map);
+      final capId = parseInt(data['CAP_ID']);
+      capsByMonth.putIfAbsent(data['month'].toString(), () => []).add(
+            MonthlyCapRewards(
+              capId: capId,
+              capName: data['CAP_NAME']?.toString() ??
+                  (capId == null ? 'No cap' : 'Cap $capId'),
+              points: parseDouble(data['points']),
+              transactions: parseInt(data['txns']) ?? 0,
+            ),
+          );
+    }
+    final spendByMonth = {
+      for (final row in spends['rows'] as List? ?? const <dynamic>[])
+        Map<String, dynamic>.from(row as Map)['month'].toString():
+            parseDouble(Map<String, dynamic>.from(row)['spend']),
+    };
+    final months = {...capsByMonth.keys, ...spendByMonth.keys}.toList()
+      ..sort((a, b) => b.compareTo(a));
+    return [
+      for (final key in months)
+        if (RegExp(r'^\d{4}-\d{2}$').hasMatch(key))
+          MonthlyCardRewards(
+            month: DateTime(
+                int.parse(key.substring(0, 4)), int.parse(key.substring(5))),
+            spend: spendByMonth[key] ?? 0,
+            caps: (capsByMonth[key] ?? [])
+              ..sort((a, b) => b.points.compareTo(a.points)),
+          ),
+    ];
+  }
+
+  /// The reward rows (one per cap) stored for [transactionId].
+  static Future<List<TransactionRewardEntry>> getTransactionRewardEntries(
+          String transactionId) async =>
+      (await getTransactionRewardEntriesFor([transactionId]))[transactionId] ??
+      const [];
+
+  /// The reward rows of several transactions, keyed by transaction id.
+  /// Transactions without reward rows map to an empty list.
+  static Future<Map<String, List<TransactionRewardEntry>>>
+      getTransactionRewardEntriesFor(List<String> transactionIds) async {
+    final ids = {
+      for (final id in transactionIds)
+        requirePositiveId(id, name: 'transactionId'),
+    };
+    final byTransaction = {
+      for (final id in ids) '$id': <TransactionRewardEntry>[],
+    };
+    if (ids.isEmpty) return byTransaction;
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT cct.TRANSACTION_ID, cct.CAP_ID, cct.REWARDS, cccd.CAP_NAME
+FROM CreditCardTransactions cct
+LEFT JOIN CreditCardCapDetails cccd ON cccd.ID = cct.CAP_ID
+WHERE cct.TRANSACTION_ID IN (${ids.join(',')})
+ORDER BY cct.TRANSACTION_ID, cct.CAP_ID
+''');
+    for (final row in result['rows'] as List? ?? const <dynamic>[]) {
+      final data = Map<String, dynamic>.from(row as Map);
+      final capId = parseInt(data['CAP_ID']);
+      byTransaction[data['TRANSACTION_ID'].toString()]?.add(
+        TransactionRewardEntry(
+          capId: capId,
+          capName: data['CAP_NAME']?.toString() ??
+              (capId == null ? 'No cap' : 'Cap $capId'),
+          rewards: parseDouble(data['REWARDS']),
+        ),
+      );
+    }
+    return byTransaction;
+  }
+
+  /// Reward caps configured for [creditCardId], base caps first.
+  static Future<List<({int id, String name, bool isBase})>>
+      getCreditCardCapOptions(String creditCardId) async {
+    final id = requirePositiveId(creditCardId, name: 'creditCardId');
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT ID, CAP_NAME, IS_BASE_REWARD_CAP FROM CreditCardCapDetails
+WHERE CREDIT_CARD_ID = :creditCardId
+ORDER BY IS_BASE_REWARD_CAP DESC, CAP_NAME, ID
+''', {'creditCardId': id});
+    return [
+      for (final row in result['rows'] as List? ?? const <dynamic>[])
+        () {
+          final data = Map<String, dynamic>.from(row as Map);
+          final capId = parseInt(data['ID'])!;
+          return (
+            id: capId,
+            name: data['CAP_NAME']?.toString() ?? 'Cap $capId',
+            isBase: parseDouble(data['IS_BASE_REWARD_CAP']) == 1,
+          );
+        }(),
+    ];
+  }
+
+  /// Sets the reward points of [transactionId] per cap ([rewardsByCap]:
+  /// cap id -> points). See [setTransactionRewardsBatch].
+  static Future<void> setTransactionRewards({
+    required String transactionId,
+    required String creditCardId,
+    required Map<int, double> rewardsByCap,
+    String? note,
+  }) =>
+      setTransactionRewardsBatch(
+        creditCardId: creditCardId,
+        rewards: {transactionId: rewardsByCap},
+        note: note,
+      );
+
+  /// Sets reward points for several transactions of [creditCardId] in one
+  /// database transaction ([rewards]: transaction id -> cap id -> points).
+  /// Existing CreditCardTransactions rows are updated, missing ones inserted;
+  /// nothing is written if any transaction or cap does not belong to the
+  /// card. The CreditCardTransactions triggers move each difference into
+  /// CreditCardDetails.CURRENT_REWARD_POINTS.
+  static Future<void> setTransactionRewardsBatch({
+    required String creditCardId,
+    required Map<String, Map<int, double>> rewards,
+    String? note,
+  }) async {
+    final cardId = requirePositiveId(creditCardId, name: 'creditCardId');
+    final work = <int, Map<int, double>>{
+      for (final entry in rewards.entries)
+        if (entry.value.isNotEmpty)
+          requirePositiveId(entry.key, name: 'transactionId'): entry.value,
+    };
+    if (work.isEmpty) return;
+    if (work.values.expand((m) => m.values).any((v) => !v.isFinite)) {
+      throw ArgumentError('Reward points must be numbers.');
+    }
+    final idList = work.keys.join(',');
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    await service.inTransaction(() async {
+      final owned = await service.executeReadQuery('''
+SELECT ID FROM Transactions
+WHERE ID IN ($idList) AND (FROM_ACCOUNT_ID = :cardId OR TO_ACCOUNT_ID = :cardId)
+''', {'cardId': cardId});
+      final ownedIds = {
+        for (final row in owned['rows'] as List? ?? const <dynamic>[])
+          parseInt(Map<String, dynamic>.from(row as Map)['ID']),
+      };
+      final foreign = work.keys.where((id) => !ownedIds.contains(id));
+      if (foreign.isNotEmpty) {
+        throw StateError(
+            'Transactions ${foreign.join(', ')} do not belong to this card.');
+      }
+      final caps = await service.executeReadQuery(
+        'SELECT ID FROM CreditCardCapDetails WHERE CREDIT_CARD_ID = :cardId',
+        {'cardId': cardId},
+      );
+      final cardCaps = {
+        for (final row in caps['rows'] as List? ?? const <dynamic>[])
+          parseInt(Map<String, dynamic>.from(row as Map)['ID']),
+      };
+      final existing = await service.executeReadQuery(
+        'SELECT TRANSACTION_ID, CAP_ID FROM CreditCardTransactions '
+        'WHERE TRANSACTION_ID IN ($idList)',
+      );
+      final existingRows = {
+        for (final row in existing['rows'] as List? ?? const <dynamic>[])
+          () {
+            final data = Map<String, dynamic>.from(row as Map);
+            return '${data['TRANSACTION_ID']}:${data['CAP_ID']}';
+          }(),
+      };
+      for (final transaction in work.entries) {
+        for (final entry in transaction.value.entries) {
+          final params = {
+            'id': transaction.key,
+            'cardId': cardId,
+            'capId': entry.key,
+            'rewards': entry.value,
+            'notes': note,
+          };
+          if (existingRows.contains('${transaction.key}:${entry.key}')) {
+            await service.executeWriteQuery('''
+UPDATE CreditCardTransactions SET REWARDS = :rewards, NOTES = :notes
+WHERE TRANSACTION_ID = :id AND CAP_ID = :capId
+''', params);
+          } else {
+            if (!cardCaps.contains(entry.key)) {
+              throw StateError(
+                  'Cap ${entry.key} does not belong to this card.');
+            }
+            await service.executeWriteQuery('''
+INSERT INTO CreditCardTransactions
+  (TRANSACTION_ID, CREDIT_CARD_ID, CAP_ID, REWARDS, MCC_ID, MCC_LOCATION_ID, NOTES)
+VALUES (:id, :cardId, :capId, :rewards, NULL, NULL, :notes)
+''', params);
+          }
+        }
+      }
+    });
+  }
+
   static Future<List<CreditCardAccount>> getCreditCardOverviewAccounts() async {
     final service = MySqlService();
     await service.connect(MySqlConfig.fromDotEnv());
@@ -509,12 +940,22 @@ ORDER BY REDEMPTION_NAME, ID
               Map<String, dynamic>.from(row as Map),
             ))
         .toList();
+    final pointsResult = await service.executeReadQuery('''
+SELECT CURRENT_REWARD_POINTS FROM CreditCardDetails
+WHERE CREDIT_CARD_ID = :creditCardId
+''', params);
+    final pointsRows = pointsResult['rows'] as List? ?? const [];
+    final rewardPoints = pointsRows.isEmpty
+        ? null
+        : parseDouble(Map<String, dynamic>.from(pointsRows.first as Map)[
+            'CURRENT_REWARD_POINTS']);
     final statementCaps = await getAllCreditCardCaps(
       creditCardId: creditCardId,
       throwOnError: true,
     );
     final statementCapsById = {for (final cap in statementCaps) cap.id: cap};
     return CreditCardDetailData(
+      rewardPoints: rewardPoints,
       caps: caps.map((cap) => statementCapsById[cap.id] ?? cap).toList(),
       hasStatementCaps: statementCaps.isNotEmpty,
       redemptionMethods: methods,
@@ -1738,16 +2179,18 @@ VALUES (:pnr, :name, :status, :coach, :seat, :berthType)
     });
   }
 
-  /// Any one encrypted value from CardDetails or BankAccountDetails (null if
-  /// both are empty). Used to check a passphrase matches the key in use.
+  /// Any one encrypted value from CardDetails, BankAccountDetails or
+  /// DocumentMeta (null if all are empty). Used to check a passphrase matches the key in use.
   static Future<String?> getSampleEncryptedValue() async {
     final service = MySqlService();
     await service.connect(MySqlConfig.fromDotEnv());
     final result = await service.executeReadQuery('''
 SELECT VAL FROM (
-    (SELECT CARD_NUMBER AS VAL FROM CardDetails LIMIT 1)
+    SELECT VAL FROM (SELECT CARD_NUMBER AS VAL FROM CardDetails LIMIT 1) c
     UNION ALL
-    (SELECT ACCOUNT_NUMBER AS VAL FROM BankAccountDetails LIMIT 1)
+    SELECT VAL FROM (SELECT ACCOUNT_NUMBER AS VAL FROM BankAccountDetails LIMIT 1) b
+    UNION ALL
+    SELECT VAL FROM (SELECT NAME AS VAL FROM DocumentMeta LIMIT 1) d
 ) samples
 LIMIT 1
 ''');
@@ -1829,6 +2272,36 @@ ON DUPLICATE KEY UPDATE
         .toSet();
   }
 
+  /// Every saved card of the active accounts (values still encrypted):
+  /// credit cards first, then debit cards, each by account name.
+  static Future<List<WalletCard>> getWalletCards() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery('''
+SELECT a.ACCOUNT_NAME, a.ACCOUNT_TYPE,
+       cd.CARD_NUMBER, cd.VALID_TO, cd.CVV, cd.PAYMENT_NETWORK
+FROM CardDetails cd
+JOIN Accounts a ON a.ID = cd.ID
+WHERE a.IS_ACTIVE = 1
+ORDER BY a.ACCOUNT_TYPE DESC, a.ACCOUNT_NAME
+''');
+    return [
+      for (final r in result['rows'] as List? ?? const [])
+        if (Map<String, dynamic>.from(r as Map) case final row)
+          WalletCard(
+            accountName: row['ACCOUNT_NAME']?.toString() ?? '',
+            // ACCOUNT_TYPE 2 = credit card, 1 = bank account (debit card).
+            isCredit: row['ACCOUNT_TYPE'].toString() == '2',
+            details: EncryptedCardDetails(
+              cardNumber: row['CARD_NUMBER'].toString(),
+              validTo: row['VALID_TO'].toString(),
+              cvv: row['CVV'].toString(),
+              paymentNetwork: row['PAYMENT_NETWORK']?.toString() ?? '',
+            ),
+          ),
+    ];
+  }
+
   /// The encrypted card details saved for an account, or null if none.
   static Future<EncryptedCardDetails?> getCardDetails(String accountId) async {
     final id = requirePositiveId(accountId, name: 'accountId');
@@ -1875,6 +2348,113 @@ ON DUPLICATE KEY UPDATE
       'validTo': encryptedValidTo,
       'cvv': encryptedCvv,
       'network': encryptedPaymentNetwork,
+    });
+  }
+
+  /// Every saved document, oldest first (names still encrypted).
+  static Future<List<WalletDocument>> getWalletDocuments() async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery(
+        'SELECT ID, NAME, TYPE, CARD_WIDTH, CARD_HEIGHT, CARD_COLOR '
+        'FROM DocumentMeta '
+        'ORDER BY ID');
+    return [
+      for (final r in result['rows'] as List? ?? const [])
+        if (Map<String, dynamic>.from(r as Map) case final row)
+          WalletDocument(
+            id: int.parse(row['ID'].toString()),
+            name: row['NAME'].toString(),
+            type: int.parse(row['TYPE'].toString()),
+            cardWidth: _nullableDouble(row['CARD_WIDTH']),
+            cardHeight: _nullableDouble(row['CARD_HEIGHT']),
+            cardColor: int.tryParse(row['CARD_COLOR']?.toString() ?? ''),
+          ),
+    ];
+  }
+
+  static double? _nullableDouble(Object? value) =>
+      value == null ? null : double.tryParse(value.toString());
+
+  /// The (still encrypted) name / value fields of one document.
+  static Future<List<EncryptedDocumentField>> getDocumentDetails(
+      int documentId) async {
+    final service = MySqlService();
+    await service.connect(MySqlConfig.fromDotEnv());
+    final result = await service.executeReadQuery(
+      'SELECT NAME, `VALUE`, SIDE, NAME_X, NAME_Y, VALUE_X, VALUE_Y, '
+      'NAME_SIZE, VALUE_SIZE '
+      'FROM DocumentDetails WHERE ID = :id',
+      {'id': documentId},
+    );
+    return [
+      for (final r in result['rows'] as List? ?? const [])
+        if (Map<String, dynamic>.from(r as Map) case final row)
+          EncryptedDocumentField(
+            name: row['NAME'].toString(),
+            value: row['VALUE']?.toString() ?? '',
+            side: row['SIDE']?.toString() == '${DocumentSide.back}'
+                ? DocumentSide.back
+                : DocumentSide.front,
+            nameX: _nullableDouble(row['NAME_X']),
+            nameY: _nullableDouble(row['NAME_Y']),
+            valueX: _nullableDouble(row['VALUE_X']),
+            valueY: _nullableDouble(row['VALUE_Y']),
+            nameSize: _nullableDouble(row['NAME_SIZE']),
+            valueSize: _nullableDouble(row['VALUE_SIZE']),
+          ),
+    ];
+  }
+
+  /// Saves a document and its fields together (names and values already
+  /// encrypted; the card layout is stored as plain numbers). Nothing is
+  /// saved if any insert fails.
+  static Future<void> saveDocument({
+    required String encryptedName,
+    required int type,
+    required List<EncryptedDocumentField> fields,
+    double? cardWidth,
+    double? cardHeight,
+    int? cardColor,
+  }) async {
+    if (fields.isEmpty) {
+      throw ArgumentError('A document needs at least one field.');
+    }
+    await MySqlService().runTransaction(MySqlConfig.fromDotEnv(), (tx) async {
+      await tx.write(
+        'INSERT INTO DocumentMeta '
+        '(NAME, TYPE, CARD_WIDTH, CARD_HEIGHT, CARD_COLOR) '
+        'VALUES (:name, :type, :cardWidth, :cardHeight, :cardColor)',
+        {
+          'name': encryptedName,
+          'type': type,
+          'cardWidth': cardWidth,
+          'cardHeight': cardHeight,
+          'cardColor': cardColor,
+        },
+      );
+      // DocumentDetails has no auto-increment column, so LAST_INSERT_ID()
+      // stays the new DocumentMeta.ID for every field.
+      for (final field in fields) {
+        await tx.write(
+          'INSERT INTO DocumentDetails '
+          '(ID, NAME, `VALUE`, SIDE, NAME_X, NAME_Y, VALUE_X, VALUE_Y, '
+          'NAME_SIZE, VALUE_SIZE) '
+          'VALUES (LAST_INSERT_ID(), :name, :value, :side, '
+          ':nameX, :nameY, :valueX, :valueY, :nameSize, :valueSize)',
+          {
+            'name': field.name,
+            'value': field.value,
+            'side': field.side,
+            'nameX': field.nameX,
+            'nameY': field.nameY,
+            'valueX': field.valueX,
+            'valueY': field.valueY,
+            'nameSize': field.nameSize,
+            'valueSize': field.valueSize,
+          },
+        );
+      }
     });
   }
 

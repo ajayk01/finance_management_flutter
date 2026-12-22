@@ -8,6 +8,7 @@ import 'add_credit_cap_screen.dart';
 import 'add_subcategory_screen.dart';
 import 'analytics_screen.dart';
 import 'backup_schedule_screen.dart';
+import 'import_backup_screen.dart';
 import 'local_server_screen.dart';
 import 'pay_cc_bill_screen.dart';
 import 'splitwise_screen.dart';
@@ -214,6 +215,14 @@ class ProfileScreen extends StatelessWidget {
                   ),
                 );
               },
+            ),
+            _buildOptionTile(
+              icon: Icons.settings_backup_restore_rounded,
+              title: 'Import Backup',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ImportBackupScreen()),
+              ),
             ),
           ],
         ),

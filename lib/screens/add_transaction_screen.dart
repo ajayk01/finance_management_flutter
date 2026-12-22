@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../services/app_data_cache.dart';
 import '../services/direct_expense_service.dart';
 import '../services/direct_sql_service.dart';
+import '../services/splitwise_config.dart';
 import '../services/splitwise_session_service.dart';
 import '../utils/currency_formatter.dart';
 import 'mcc_location_screen.dart';
@@ -220,6 +221,35 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
           _pendingSplitwiseAmountsByFriendName[fname] = amount;
         }
       }
+
+      // Only friends' shares are stored, so the user's own share is whatever
+      // of the expense is left after them. Without it the edit form would
+      // drop the user from the split and hand their share to the friends.
+      final friendAmounts = sw
+          .whereType<Map>()
+          .map((entry) =>
+              double.tryParse(
+                (entry['splitedAmount'] ?? entry['splitAmount'] ?? '')
+                    .toString(),
+              ) ??
+              0)
+          .toList();
+      final friendTotal =
+          friendAmounts.fold<double>(0, (sum, amount) => sum + amount);
+      final myShare =
+          double.parse((tx.amount - friendTotal).toStringAsFixed(2));
+      final amounts = [...friendAmounts, if (myShare > 0.005) myShare];
+      if (myShare > 0.005) _pendingMyShare = myShare;
+
+      // The split type isn't stored; unequal shares can only be a custom
+      // split, otherwise reopening as Equal would re-divide the amount.
+      if (first is! Map || first['splitType'] == null) {
+        final unequal = amounts.isNotEmpty &&
+            amounts.reduce((a, b) => a > b ? a : b) -
+                    amounts.reduce((a, b) => a < b ? a : b) >
+                0.01;
+        _splitType = unequal ? 'Custom' : 'Equal';
+      }
     }
 
     // Fallback: use top-level splitwise fields from the transaction
@@ -239,6 +269,9 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   }
 
   String? _pendingSplitwiseGroupId;
+
+  /// The user's own share of the split being edited, if they had one.
+  double? _pendingMyShare;
   List<String> _pendingSplitwiseMemberIds = [];
   List<String> _pendingSplitwiseFriendNames = [];
   final Map<String, double> _pendingSplitwiseAmountsByMemberId = {};
@@ -340,6 +373,19 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
             }
           }
 
+          final myShare = _pendingMyShare;
+          if (myShare != null) {
+            final me = matchedGroup.members
+                .where((m) => m.id.trim() == splitwiseCurrentUserId)
+                .firstOrNull;
+            if (me != null) {
+              if (!_selectedPeople.contains(me.name)) {
+                _selectedPeople.add(me.name);
+              }
+              _pendingSplitwiseAmountsByMemberId[me.id] = myShare;
+            }
+          }
+
           for (final member in matchedGroup.members) {
             if (!_selectedPeople.contains(member.name)) continue;
             final prefillAmount =
@@ -355,6 +401,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
           }
         }
         _pendingSplitwiseGroupId = null;
+        _pendingMyShare = null;
         _pendingSplitwiseMemberIds = [];
         _pendingSplitwiseFriendNames = [];
         _pendingSplitwiseAmountsByMemberId.clear();

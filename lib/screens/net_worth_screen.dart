@@ -1,13 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:local_auth/local_auth.dart';
-import '../models/models.dart';
 import '../services/direct_sql_service.dart';
 import '../utils/currency_formatter.dart';
 import '../widgets/booking_widgets.dart';
 import '../widgets/greeting_header.dart';
 import 'irctc_booking_date_screen.dart';
-import 'my_bookings_screen.dart';
 import 'reminders_screen.dart';
+import 'wallet_screen.dart';
 
 /// Shown after the splash on a normal app launch: a card with the net worth,
 /// then on to the home screen.
@@ -35,45 +34,10 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
   bool _unlocked = false;
   bool _authenticating = false;
 
-  bool _ticketsLoading = true;
-  String? _ticketsError;
-  List<IrctcBooking> _upcomingTickets = [];
-
   @override
   void initState() {
     super.initState();
     _load();
-    _loadTickets();
-  }
-
-  Future<void> _loadTickets() async {
-    try {
-      final all = await DirectSqlService.getIrctcBookings();
-      final now = DateTime.now();
-      final far = DateTime(9999);
-      final upcoming = all.where((b) => b.isUpcoming(now)).toList()
-        ..sort((a, b) => (a.startsAt ?? far).compareTo(b.startsAt ?? far));
-      if (!mounted) return;
-      setState(() {
-        _upcomingTickets = upcoming;
-        _ticketsError = null;
-        _ticketsLoading = false;
-      });
-    } catch (e) {
-      debugPrint('[NetWorthScreen] getIrctcBookings failed: $e');
-      if (!mounted) return;
-      setState(() {
-        _ticketsError = 'Could not load tickets';
-        _ticketsLoading = false;
-      });
-    }
-  }
-
-  Future<void> _openBookings() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const MyBookingsScreen()),
-    );
-    _loadTickets();
   }
 
   Future<void> _load() async {
@@ -187,8 +151,6 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-              _buildTicketsSection(),
-              const SizedBox(height: 16),
               Align(
                 alignment: Alignment.centerLeft,
                 child: Wrap(
@@ -210,6 +172,15 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => const RemindersScreen(),
+                        ),
+                      ),
+                    ),
+                    _buildToolTile(
+                      icon: Icons.account_balance_wallet_outlined,
+                      label: 'Wallet',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const WalletScreen(),
                         ),
                       ),
                     ),
@@ -349,11 +320,9 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
             ),
           ),
           const SizedBox(height: 20),
-          _row(Icons.account_balance, 'Bank balance',
-              _money(_bankTotal)),
+          _row(Icons.account_balance, 'Bank balance', _money(_bankTotal)),
           _divider(),
-          _row(Icons.trending_up, 'Investments',
-              _money(_investmentTotal)),
+          _row(Icons.trending_up, 'Investments', _money(_investmentTotal)),
           _divider(),
           _row(Icons.credit_card, 'Credit card dues',
               _money(_creditCardDues, prefix: '- ')),
@@ -405,114 +374,6 @@ class _NetWorthScreenState extends State<NetWorthScreen> {
           color: Colors.white.withValues(alpha: 0.12),
         ),
       );
-
-  /// Rectangle card: left half = number of upcoming tickets,
-  /// right half = the next journey.
-  Widget _buildTicketsSection() {
-    final next = _upcomingTickets.isEmpty ? null : _upcomingTickets.first;
-
-    Widget rightHalf;
-    if (_ticketsLoading) {
-      rightHalf = const Center(
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
-      );
-    } else if (_ticketsError != null) {
-      rightHalf = Center(
-        child: Text(_ticketsError!,
-            style: const TextStyle(color: BookingColors.muted)),
-      );
-    } else if (next == null) {
-      rightHalf = const Center(
-        child: Text('No upcoming journeys',
-            style: TextStyle(color: BookingColors.muted)),
-      );
-    } else {
-      rightHalf = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            next.trainTitle.isEmpty ? 'PNR ${next.pnr}' : next.trainTitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              color: BookingColors.text,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            formatBookingDate(next.startsAt),
-            style: const TextStyle(fontSize: 12, color: BookingColors.muted),
-          ),
-          const SizedBox(height: 10),
-          BookingRoute(
-            booking: next,
-            stationSize: 15,
-            center: BookingSeatStatus(passenger: next.headlinePassenger),
-          ),
-          const SizedBox(height: 10),
-          ChartStatusLabel(chartPrepared: next.chartPrepared),
-        ],
-      );
-    }
-
-    return GestureDetector(
-      onTap: _openBookings,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: BookingColors.border),
-        ),
-        child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: 92,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(Icons.train_outlined,
-                        color: BookingColors.primary, size: 26),
-                    const SizedBox(height: 6),
-                    Text(
-                      _ticketsLoading ? '-' : '${_upcomingTickets.length}',
-                      style: const TextStyle(
-                        fontSize: 30,
-                        fontWeight: FontWeight.w800,
-                        color: BookingColors.primaryDark,
-                      ),
-                    ),
-                    const Text(
-                      'Upcoming\ntickets',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: BookingColors.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const VerticalDivider(
-                width: 24,
-                thickness: 1,
-                color: BookingColors.border,
-              ),
-              Expanded(child: rightHalf),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 
   /// Square shortcut tile for a tool.
   Widget _buildToolTile({
