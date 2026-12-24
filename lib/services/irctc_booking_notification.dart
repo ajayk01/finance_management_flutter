@@ -17,11 +17,16 @@ class IrctcBookingNotification {
   /// `type` in the payload of the local "details added" notification.
   static const addedType = 'IRCTC_BOOKING_ADDED';
 
+  /// `type` in the payload of the sticky pre-departure notification.
+  static const journeyType = 'IRCTC_JOURNEY';
+
   /// Only bookings with a passenger whose name contains this are saved.
   static const ownerName = 'ajay';
 
   static bool isBookingData(Map<String, dynamic> data) =>
-      data['type'] == bookedType || data['type'] == addedType;
+      data['type'] == bookedType ||
+      data['type'] == addedType ||
+      data['type'] == journeyType;
 
   /// Saves the booking in [data]. Returns it when a new row was added; null
   /// when the PNR already exists, no passenger matches, or data is invalid.

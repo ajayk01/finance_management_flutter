@@ -19,7 +19,7 @@ dependencies:
   flutter_local_notifications: ^18.0.1
   path_provider: ^2.1.4
   flutter_dotenv: ^5.2.1
-  mysql_client: ^0.0.27
+  sqlite3: ^3.5.2
   google_sign_in: ^6.2.1
   http_parser: ^4.1.2
   android_alarm_manager_plus: ^5.1.1
@@ -27,6 +27,10 @@ dependencies:
   flutter_secure_storage: ^10.3.1
   crypto: ^3.0.6
   local_auth: ^3.0.2
+  cryptography: ^2.9.0
+  file_picker: ^13.4.1
+  syncfusion_flutter_pdf: ^35.1.43
+  url_launcher: ^6.3.3
 dev_dependencies:
   flutter_test:
     sdk: flutter

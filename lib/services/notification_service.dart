@@ -11,8 +11,11 @@ import '../main.dart';
 import '../models/models.dart';
 import '../screens/add_booking_screen.dart';
 import '../screens/add_transaction_screen.dart';
+import '../screens/my_bookings_screen.dart';
+import '../utils/platform_support.dart';
 import 'api_service.dart';
 import 'direct_sql_service.dart';
+import 'expense_notification.dart';
 import 'irctc_booking_notification.dart';
 
 @pragma('vm:entry-point')
@@ -22,6 +25,8 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   debugPrint('[FCM] Body: ${message.notification?.body}');
   debugPrint('[FCM] Data: ${message.data}');
   await NotificationService.instance.setupLocalNotifications();
+  // The system already shows the "Add Transaction" push while in background.
+  if (await NotificationService.instance.saveExpense(message)) return;
   await NotificationService.instance.showNotification(message);
   if (message.data['type'] == IrctcBookingNotification.bookedType) {
     // Background isolate: .env (DB credentials) is not loaded here yet.
@@ -34,7 +39,8 @@ class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
 
-  final FirebaseMessaging _messaging = FirebaseMessaging.instance;
+  // Lazy: throws when Firebase is not initialized, as on desktop.
+  late final FirebaseMessaging _messaging = FirebaseMessaging.instance;
   final FlutterLocalNotificationsPlugin _localNotifications =
       FlutterLocalNotificationsPlugin();
 
@@ -44,7 +50,7 @@ class NotificationService {
   Map<String, dynamic>? _pendingLocalNotificationData;
 
   Future<void> initialize() async {
-    if (_isInitialized) return;
+    if (_isInitialized || !PlatformSupport.notifications) return;
 
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
 
@@ -111,7 +117,7 @@ class NotificationService {
 
   Future<void> setupLocalNotifications() async {
     const androidSettings =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
+        AndroidInitializationSettings('@drawable/ic_notification');
     const iosSettings = DarwinInitializationSettings(
       requestAlertPermission: true,
       requestBadgePermission: true,
@@ -157,11 +163,12 @@ class NotificationService {
 
   Future<void> _setupMessageHandlers() async {
     // Foreground messages
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
       debugPrint('[FCM] Foreground message received');
       debugPrint('[FCM] Title: ${message.notification?.title}');
       debugPrint('[FCM] Body: ${message.notification?.body}');
       debugPrint('[FCM] Data: ${message.data}');
+      await saveExpense(message);
       showNotification(message);
       if (message.data['type'] == IrctcBookingNotification.bookedType) {
         saveIrctcBooking(message.data);
@@ -176,7 +183,7 @@ class NotificationService {
     if (message != null) {
       debugPrint('[FCM] Initial message from terminated state: ${message.data}');
       // Store and process after app navigation stack is ready.
-      _pendingRemoteNotificationData = Map<String, dynamic>.from(message.data);
+      _pendingRemoteNotificationData = _dataOf(message);
     }
   }
 
@@ -196,7 +203,7 @@ class NotificationService {
               'This channel is used for important notifications.',
           importance: Importance.high,
           priority: Priority.high,
-          icon: '@mipmap/ic_launcher',
+          icon: '@drawable/ic_notification',
         ),
         iOS: DarwinNotificationDetails(
           presentAlert: true,
@@ -204,8 +211,30 @@ class NotificationService {
           presentSound: true,
         ),
       ),
-      payload: jsonEncode(message.data),
+      payload: jsonEncode(_dataOf(message)),
     );
+  }
+
+  /// The push data plus the message id, which stops one expense push from
+  /// being saved twice (on arrival and again on tap).
+  static Map<String, dynamic> _dataOf(RemoteMessage message) => {
+        ...message.data,
+        if (message.messageId != null)
+          ExpenseNotification.messageIdKey: message.messageId,
+      };
+
+  /// Adds the expense of a push that has no transaction id. Posts nothing:
+  /// tapping the "Add Transaction" push opens the saved expense, or saves it
+  /// then if that failed here. Returns whether [message] is an expense push.
+  Future<bool> saveExpense(RemoteMessage message) async {
+    final data = _dataOf(message);
+    if (ExpenseNotification.parse(data) == null) return false;
+    try {
+      await ExpenseNotification.save(data);
+    } catch (e) {
+      debugPrint('[Expense] Failed to save expense push: $e');
+    }
+    return true;
   }
 
   /// Saves a booked-ticket push to the DB and, when it was new, posts a
@@ -227,7 +256,7 @@ class NotificationService {
                 'This channel is used for important notifications.',
             importance: Importance.high,
             priority: Priority.high,
-            icon: '@mipmap/ic_launcher',
+            icon: '@drawable/ic_notification',
           ),
           iOS: DarwinNotificationDetails(
             presentAlert: true,
@@ -294,6 +323,12 @@ class NotificationService {
   }
 
   void _routeNotificationData(Map<String, dynamic> data) {
+    if (data['type'] == IrctcBookingNotification.journeyType) {
+      navigatorKey.currentState?.push(
+        MaterialPageRoute(builder: (_) => const MyBookingsScreen()),
+      );
+      return;
+    }
     // Checked first: IRCTC pushes carry an IRCTC `transactionId`, which is
     // not an expense transaction.
     if (IrctcBookingNotification.isBookingData(data)) {
@@ -301,10 +336,54 @@ class NotificationService {
       if (pnr != null && pnr.isNotEmpty) _navigateToBooking(pnr, data: data);
       return;
     }
-    final tnxId = (data['tnxId'] ?? data['transactionId']) as String?;
+    final tnxId = ExpenseNotification.transactionId(data);
     if (tnxId != null) {
       _navigateToTransaction(tnxId);
+      return;
     }
+    final expense = ExpenseNotification.parse(data);
+    if (expense != null) _openExpense(expense, data);
+  }
+
+  /// Opens the transaction saved for an expense push, saving it first if that
+  /// did not happen on arrival. Without a known account, opens a new expense
+  /// filled from the push so the user can choose one.
+  Future<void> _openExpense(
+    ExpenseNotification expense,
+    Map<String, dynamic> data,
+  ) async {
+    int? id;
+    try {
+      id = await ExpenseNotification.save(data);
+    } catch (e) {
+      debugPrint('[Expense] Failed to save expense push on tap: $e');
+    }
+    if (id != null) {
+      _navigateToTransaction('$id');
+      return;
+    }
+    final nav = navigatorKey.currentState;
+    if (nav == null) return;
+    nav.push(MaterialPageRoute(
+      builder: (_) => AddTransactionScreen(
+        prefill: TransactionModel(
+          id: '',
+          date: DateTime.now().toIso8601String(),
+          description: expense.description,
+          amount: expense.amount,
+          type: 'expense',
+        ),
+      ),
+    ));
+    final context = nav.overlay?.context;
+    if (context == null) return;
+    final last4 = expense.accountLast4;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text('Not saved yet: '
+          '${last4 == null ? 'the account' : 'account XX$last4'} could not be '
+          'matched. Choose the account and save.'),
+      duration: const Duration(seconds: 8),
+    ));
   }
 
   /// Called after the navigator is ready to process any pending notifications
@@ -332,7 +411,7 @@ class NotificationService {
   void _handleNotificationTap(RemoteMessage message) {
     debugPrint('Notification opened app with data: ${message.data}');
     _handleNotificationData(
-      Map<String, dynamic>.from(message.data),
+      _dataOf(message),
       isLocalNotification: false,
     );
   }

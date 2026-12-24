@@ -108,6 +108,26 @@ class ApiService {
     throw ApiException(response.statusCode, response.body);
   }
 
+  // ─── Catalyst Data Store ──────────────────────────────────
+
+  /// Adds an account to the server's Catalyst `AccountDetails` table, which
+  /// maps bank alerts to [id], the account's `Accounts.ID` in this app.
+  /// The endpoint is public, so this neither logs in nor sends the session.
+  Future<void> createAccountDetails({
+    required int id,
+    required String name,
+  }) async {
+    final response = await _client.post(
+      Uri.parse('$baseUrl/account-details'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'id': id, 'name': name}),
+    );
+    debugPrint('[API POST] /account-details → ${response.statusCode}');
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      throw ApiException(response.statusCode, response.body);
+    }
+  }
+
   // ─── 10. Categories ───────────────────────────────────────
 
   Future<Map<String, dynamic>> getCategories({String type = 'all'}) =>
@@ -131,6 +151,17 @@ class ApiException implements Exception {
   final int statusCode;
   final String body;
   ApiException(this.statusCode, this.body);
+
+  /// The server's own error text, when it sent one.
+  String get message {
+    try {
+      final error = (jsonDecode(body) as Map)['error'];
+      if (error is String && error.isNotEmpty) return error;
+    } catch (_) {
+      // Not JSON, e.g. a gateway error page.
+    }
+    return 'Server error ($statusCode)';
+  }
 
   @override
   String toString() => 'ApiException($statusCode): $body';

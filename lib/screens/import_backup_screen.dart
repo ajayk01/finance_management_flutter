@@ -6,7 +6,12 @@ import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../services/app_data_cache.dart';
+import '../services/google_drive_backup_service.dart';
+import '../services/journey_reminder_service.dart';
 import '../services/mysql_service.dart';
+import '../utils/platform_support.dart';
+import 'drive_backups_screen.dart';
+import 'sync_from_phone_screen.dart';
 
 /// Loads a MySQL `.sql` backup into the on-device database.
 class ImportBackupScreen extends StatefulWidget {
@@ -70,6 +75,44 @@ class _ImportBackupScreenState extends State<ImportBackupScreen> {
     }
   }
 
+  Future<void> _syncFromPhone() async {
+    setState(() => _error = null);
+    File? copy;
+    try {
+      copy = await Navigator.of(context).push<File>(
+        MaterialPageRoute(builder: (_) => const SyncFromPhoneScreen()),
+      );
+      if (copy == null || !mounted) return;
+      if (!await _confirm("your phone's data")) return;
+      await _import(copy.path, "your phone's data");
+    } catch (error) {
+      _fail(error);
+    } finally {
+      if (copy != null && await copy.exists()) await copy.delete();
+    }
+  }
+
+  Future<void> _pickDriveBackup() async {
+    setState(() => _error = null);
+    File? copy;
+    try {
+      final backup = await Navigator.of(context).push<DriveBackup>(
+        MaterialPageRoute(builder: (_) => const DriveBackupsScreen()),
+      );
+      if (backup == null || !mounted) return;
+      if (!await _confirm(backup.name)) return;
+      setState(() => _importing = backup.name);
+      copy = File('${(await getTemporaryDirectory()).path}/drive_import.sql');
+      await copy.parent.create(recursive: true);
+      await GoogleDriveBackupService.instance.downloadBackup(backup, copy);
+      await _import(copy.path, backup.name);
+    } catch (error) {
+      _fail(error);
+    } finally {
+      if (copy != null && await copy.exists()) await copy.delete();
+    }
+  }
+
   Future<void> _importDeviceBackup(File file) async {
     setState(() => _error = null);
     final name = file.uri.pathSegments.last;
@@ -120,6 +163,7 @@ class _ImportBackupScreenState extends State<ImportBackupScreen> {
   Future<void> _import(String path, String name) async {
     setState(() => _importing = name);
     final summary = await MySqlService().importSqlBackup(path);
+    await JourneyReminderService.refresh();
     AppDataCache().clear();
     if (!mounted) return;
     setState(() => _importing = null);
@@ -179,11 +223,32 @@ class _ImportBackupScreenState extends State<ImportBackupScreen> {
                     style: const TextStyle(color: Color(0xFF4B5563)),
                   ),
                   const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: _pickFile,
-                    icon: const Icon(Icons.file_open_outlined),
-                    label: const Text('Choose .sql file'),
-                  ),
+                  if (PlatformSupport.syncFromPhone) ...[
+                    FilledButton.icon(
+                      onPressed: _syncFromPhone,
+                      icon: const Icon(Icons.phonelink_rounded),
+                      label: const Text('Sync from phone'),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (PlatformSupport.restoreFromDrive) ...[
+                    OutlinedButton.icon(
+                      onPressed: _pickDriveBackup,
+                      icon: const Icon(Icons.cloud_download_outlined),
+                      label: const Text('Restore from Google Drive'),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _pickFile,
+                      icon: const Icon(Icons.file_open_outlined),
+                      label: const Text('Choose .sql file'),
+                    ),
+                  ] else
+                    FilledButton.icon(
+                      onPressed: _pickFile,
+                      icon: const Icon(Icons.file_open_outlined),
+                      label: const Text('Choose .sql file'),
+                    ),
                   if (widget.isFirstRun)
                     TextButton(
                       onPressed: _openHome,

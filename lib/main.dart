@@ -7,12 +7,15 @@ import 'services/backup_scheduler_service.dart';
 import 'screens/splash_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/net_worth_screen.dart';
+import 'utils/platform_support.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await AndroidAlarmManager.initialize();
+  if (PlatformSupport.scheduledBackups) {
+    await AndroidAlarmManager.initialize();
+  }
   await BackupSchedulerService.instance.initialize();
 
   // DON'T WAIT for initialization - show splash immediately

@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:firebase_core/firebase_core.dart';
 import '../services/backup_scheduler_service.dart';
+import '../services/journey_reminder_service.dart';
 import '../services/mysql_service.dart';
 import '../services/notification_service.dart';
+import '../utils/platform_support.dart';
 import 'import_backup_screen.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -28,8 +30,12 @@ class _SplashScreenState extends State<SplashScreen> {
       await dotenv.load();
       await BackupSchedulerService.instance.ensureSchedule();
 
-      await _initFirebase();
-      await _initNotifications();
+      // Firebase is only used for push notifications.
+      if (PlatformSupport.notifications) {
+        await _initFirebase();
+        await _initNotifications();
+        unawaited(JourneyReminderService.refresh());
+      }
 
       // The finance API login is no longer done here: it happens the first
       // time a finance screen calls the API (see ApiService).
@@ -120,7 +126,6 @@ class _SplashScreenState extends State<SplashScreen> {
               width: 100,
               height: 100,
               decoration: BoxDecoration(
-                color: Colors.white,
                 borderRadius: BorderRadius.circular(24),
                 boxShadow: [
                   BoxShadow(
@@ -130,11 +135,7 @@ class _SplashScreenState extends State<SplashScreen> {
                   ),
                 ],
               ),
-              child: const Icon(
-                Icons.trending_up,
-                size: 50,
-                color: Color(0xFF1A1A6C),
-              ),
+              child: Image.asset('assets/images/app_logo.png'),
             ),
             const SizedBox(height: 32),
             const Text(

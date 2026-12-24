@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'add_account_screen.dart';
+import 'add_account_details_screen.dart';
 import 'add_bank_details_screen.dart';
 import 'add_card_details_screen.dart';
 import 'add_category_screen.dart';
@@ -12,12 +13,15 @@ import 'import_backup_screen.dart';
 import 'local_server_screen.dart';
 import 'pay_cc_bill_screen.dart';
 import 'splitwise_screen.dart';
+import 'sync_from_phone_screen.dart';
+import 'sync_to_mac_screen.dart';
 import 'unaudited_expense_screen.dart';
 import 'mcc_code_screen.dart';
 import 'mcc_location_screen.dart';
 import 'my_bookings_screen.dart';
 import 'reward_redemption_setup_screen.dart';
 import 'credit_card_details_screen.dart';
+import '../utils/platform_support.dart';
 import 'recalculate_rewards_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
@@ -91,6 +95,11 @@ class ProfileScreen extends StatelessWidget {
                   MaterialPageRoute(builder: (_) => const AddAccountScreen()),
                 );
               },
+            ),
+            _buildOptionTile(
+              icon: Icons.cloud_upload_outlined,
+              title: 'Sync Accounts to Catalyst',
+              onTap: () => SyncAccountsSheet.show(context),
             ),
             const SizedBox(height: 20),
             _buildSectionHeader('Categories'),
@@ -216,6 +225,26 @@ class ProfileScreen extends StatelessWidget {
                 );
               },
             ),
+            if (PlatformSupport.syncToMac)
+              _buildOptionTile(
+                icon: Icons.phonelink_rounded,
+                title: 'Sync with Mac',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SyncToMacScreen()),
+                ),
+              ),
+            if (PlatformSupport.syncFromPhone)
+              _buildOptionTile(
+                icon: Icons.send_to_mobile_rounded,
+                title: 'Send to phone',
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const SyncFromPhoneScreen(send: true),
+                  ),
+                ),
+              ),
             _buildOptionTile(
               icon: Icons.settings_backup_restore_rounded,
               title: 'Import Backup',

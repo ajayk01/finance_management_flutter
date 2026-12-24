@@ -45,7 +45,13 @@ class ZerodhaKiteService {
   static const _tokenKey = 'zerodha_access_token';
   static const _tokenTimeKey = 'zerodha_access_token_time';
 
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  // The login keychain works without an Apple signing team.
+  final FlutterSecureStorage _storage = const FlutterSecureStorage(
+    mOptions: MacOsOptions(
+      accountName: 'finance_app_zerodha',
+      usesDataProtectionKeychain: false,
+    ),
+  );
 
   String get _apiKey => (dotenv.env['ZERODHA_API_KEY'] ?? '').trim();
   String get _apiSecret => (dotenv.env['ZERODHA_API_SECRET'] ?? '').trim();

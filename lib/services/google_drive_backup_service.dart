@@ -8,6 +8,30 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'desktop_google_auth.dart';
+
+/// A `.sql` backup stored in Google Drive.
+class DriveBackup {
+  const DriveBackup({
+    required this.id,
+    required this.name,
+    required this.sizeBytes,
+    required this.createdAt,
+  });
+
+  factory DriveBackup.fromJson(Map<String, dynamic> json) => DriveBackup(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        sizeBytes: int.parse(json['size'] as String? ?? '0'),
+        createdAt: DateTime.parse(json['createdTime'] as String).toLocal(),
+      );
+
+  final String id;
+  final String name;
+  final int sizeBytes;
+  final DateTime createdAt;
+}
+
 class GoogleDriveBackupService {
   GoogleDriveBackupService._();
 
@@ -25,15 +49,94 @@ class GoogleDriveBackupService {
   );
 
   Future<void> authorizeInteractive() async {
-    final account = await _resolveAccount(allowInteractiveSignIn: true);
-    if (account == null) {
+    if (await _authorization(interactive: true) == null) {
+      throw StateError('Google sign-in was cancelled.');
+    }
+  }
+
+  /// The `Authorization` header value, or null when nobody is signed in.
+  Future<String?> _authorization({required bool interactive}) async {
+    if (Platform.isMacOS) {
+      return DesktopGoogleAuth.instance.authorization(interactive: interactive);
+    }
+    final account = await _resolveAccount(allowInteractiveSignIn: interactive);
+    if (account == null) return null;
+    final authorization = (await account.authHeaders)['Authorization'];
+    if (authorization == null || authorization.trim().isEmpty) {
+      throw StateError('Google authorization token not available.');
+    }
+    return authorization;
+  }
+
+  /// The `.sql` backups this app has uploaded, newest first. Asks the user to
+  /// sign in if needed.
+  Future<List<DriveBackup>> listBackups() async {
+    final authorization = await _authorization(interactive: true);
+    if (authorization == null) {
       throw StateError('Google sign-in was cancelled.');
     }
 
-    final authHeaders = await account.authHeaders;
-    final authorization = authHeaders['Authorization'];
-    if (authorization == null || authorization.trim().isEmpty) {
-      throw StateError('Google authorization token not available.');
+    final backups = <DriveBackup>[];
+    String? pageToken;
+    do {
+      final response = await http.get(
+        Uri.parse(_driveFilesUrl).replace(queryParameters: {
+          'q': "trashed=false and "
+              "mimeType!='application/vnd.google-apps.folder'",
+          'fields': 'nextPageToken,files(id,name,size,createdTime)',
+          'orderBy': 'createdTime desc',
+          'spaces': 'drive',
+          'pageSize': '200',
+          if (pageToken != null) 'pageToken': pageToken,
+        }),
+        headers: {'Authorization': authorization},
+      ).timeout(const Duration(seconds: 30));
+      if (response.statusCode != 200) {
+        throw HttpException(
+          'Google Drive listing failed (${response.statusCode}): ${response.body}',
+        );
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      for (final file in (data['files'] as List?) ?? const []) {
+        final backup = DriveBackup.fromJson(file as Map<String, dynamic>);
+        if (backup.name.toLowerCase().endsWith('.sql')) backups.add(backup);
+      }
+      pageToken = data['nextPageToken'] as String?;
+    } while (pageToken != null);
+    return backups;
+  }
+
+  /// Downloads [backup] to [target].
+  Future<void> downloadBackup(DriveBackup backup, File target) async {
+    final authorization = await _authorization(interactive: true);
+    if (authorization == null) {
+      throw StateError('Google sign-in was cancelled.');
+    }
+    final client = http.Client();
+    try {
+      final request = http.Request(
+        'GET',
+        Uri.parse('$_driveFilesUrl/${backup.id}?alt=media'),
+      )..headers['Authorization'] = authorization;
+      final response =
+          await client.send(request).timeout(const Duration(seconds: 30));
+      if (response.statusCode != 200) {
+        throw HttpException(
+          'Google Drive download failed (${response.statusCode}): '
+          '${await response.stream.bytesToString()}',
+        );
+      }
+      await response.stream
+          .timeout(const Duration(seconds: 60))
+          .pipe(target.openWrite());
+    } finally {
+      client.close();
+    }
+    final length = await target.length();
+    if (length != backup.sizeBytes) {
+      throw StateError(
+        'The download is incomplete ($length of ${backup.sizeBytes} bytes).',
+      );
     }
   }
 
@@ -103,19 +206,13 @@ class GoogleDriveBackupService {
       throw FileSystemException('Backup file not found.', filePath);
     }
 
-    final account = await _resolveAccount(
-      allowInteractiveSignIn: allowInteractiveSignIn,
+    final authorization = await _authorization(
+      interactive: allowInteractiveSignIn,
     );
-    if (account == null) {
+    if (authorization == null) {
       throw StateError(
         'Google session not available. Call authorizeInteractive() once first.',
       );
-    }
-
-    final authHeaders = await account.authHeaders;
-    final authorization = authHeaders['Authorization'];
-    if (authorization == null || authorization.trim().isEmpty) {
-      throw StateError('Google authorization token not available.');
     }
 
     final driveFolderId = await _resolveOrCreateTargetFolderId(

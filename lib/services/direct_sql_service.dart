@@ -3,6 +3,7 @@ import 'dart:math' show pow;
 import 'package:flutter/foundation.dart' hide Category;
 import 'package:finance_app/models/models.dart';
 import 'package:finance_app/services/direct_expense_service.dart';
+import 'package:finance_app/services/journey_reminder_service.dart';
 import 'package:finance_app/services/mysql_service.dart';
 import 'package:finance_app/utils/combined_reward_cap.dart';
 import 'package:finance_app/utils/linked_charges.dart';
@@ -2177,6 +2178,7 @@ VALUES (:pnr, :name, :status, :coach, :seat, :berthType)
         });
       }
     });
+    await JourneyReminderService.refresh();
   }
 
   /// Any one encrypted value from CardDetails, BankAccountDetails or
@@ -2466,6 +2468,7 @@ ON DUPLICATE KEY UPDATE
       'DELETE FROM IRCTCPNRDetails WHERE PNR = :pnr',
       {'pnr': pnr},
     );
+    await JourneyReminderService.refresh();
   }
 
   static Future<List<Map<String, dynamic>>> getAllMCCLocations() async {

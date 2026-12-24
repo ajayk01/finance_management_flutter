@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -45,6 +46,11 @@ class CardCryptoService {
       accessibility: KeychainAccessibility.passcode,
       accessControlFlags: [AccessControlFlag.userPresence],
     ),
+    // The login keychain cannot prompt by itself; getKey does it instead.
+    mOptions: MacOsOptions(
+      accountName: 'finance_app_card_key',
+      usesDataProtectionKeychain: false,
+    ),
   );
 
   /// Kept in memory after the first unlock so the user is asked only once
@@ -82,6 +88,7 @@ class CardCryptoService {
 
     final stored = await _storage.read(key: _storageKey);
     if (stored != null) {
+      if (Platform.isMacOS && !await _confirmUser()) return null;
       return _key = SecretKey(base64Decode(stored));
     }
 

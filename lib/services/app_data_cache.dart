@@ -261,6 +261,7 @@ class AppDataCache {
 
   String? getSessionCookie() => _sessionCookie;
   void saveSessionCookie(String cookie) => _sessionCookie = cookie;
+  void clearSessionCookie() => _sessionCookie = null;
 
   /// Clear all cached data (e.g. on logout)
   void clear() {

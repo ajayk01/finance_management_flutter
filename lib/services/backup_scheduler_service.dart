@@ -9,6 +9,7 @@ import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../utils/platform_support.dart';
 import 'google_drive_backup_service.dart';
 import 'mysql_service.dart';
 
@@ -191,6 +192,7 @@ class BackupSchedulerService {
   }
 
   Future<void> ensureSchedule() async {
+    if (!PlatformSupport.scheduledBackups) return;
     await initialize();
     final prefs = await SharedPreferences.getInstance();
     final enabled = prefs.getBool(_enabledKey) ?? false;
@@ -214,6 +216,7 @@ class BackupSchedulerService {
     required bool enabled,
     required List<TimeOfDay> times,
   }) async {
+    if (!PlatformSupport.scheduledBackups) return;
     await initialize();
     final prefs = await SharedPreferences.getInstance();
     final normalizedTimes = _normalizeTimes(times);
@@ -310,6 +313,7 @@ class BackupSchedulerService {
   Future<void> _scheduleAllNextRuns({
     required List<TimeOfDay> times,
   }) async {
+    if (!PlatformSupport.scheduledBackups) return;
     final prefs = await SharedPreferences.getInstance();
     if (!(prefs.getBool(_enabledKey) ?? false)) {
       return;
@@ -481,16 +485,18 @@ class BackupSchedulerService {
       return false;
     } finally {
       // Safety net: ensure the ongoing notification is always dismissed.
-      await _localNotifications
-          .cancel(_backupInProgressNotificationId)
-          .catchError((_) {});
+      if (PlatformSupport.notifications) {
+        await _localNotifications
+            .cancel(_backupInProgressNotificationId)
+            .catchError((_) {});
+      }
     }
   }
 
   Future<void> _ensureNotificationChannel() async {
     if (!_notificationsInitialized) {
       const initializationSettings = InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        android: AndroidInitializationSettings('@drawable/ic_notification'),
         iOS: DarwinInitializationSettings(),
       );
       await _localNotifications
@@ -512,6 +518,7 @@ class BackupSchedulerService {
   }
 
   Future<void> _showBackupStartNotification() async {
+    if (!PlatformSupport.notifications) return;
     try {
       await _ensureNotificationChannel();
       await _localNotifications.show(
@@ -525,7 +532,7 @@ class BackupSchedulerService {
             channelDescription: _backupStatusChannelDescription,
             importance: Importance.low,
             priority: Priority.low,
-            icon: '@mipmap/ic_launcher',
+            icon: '@drawable/ic_notification',
             ongoing: true,
             showProgress: true,
             indeterminate: true,
@@ -546,6 +553,7 @@ class BackupSchedulerService {
     required bool success,
     required String message,
   }) async {
+    if (!PlatformSupport.notifications) return;
     try {
       await _ensureNotificationChannel();
 
@@ -567,7 +575,7 @@ class BackupSchedulerService {
             channelDescription: _backupStatusChannelDescription,
             importance: Importance.high,
             priority: Priority.high,
-            icon: '@mipmap/ic_launcher',
+            icon: '@drawable/ic_notification',
           ),
           iOS: DarwinNotificationDetails(
             presentAlert: true,

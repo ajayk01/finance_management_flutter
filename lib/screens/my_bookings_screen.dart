@@ -8,7 +8,7 @@ import 'add_booking_screen.dart';
 
 /// Train Tickets (IRCTC bookings), opened from the wallet's Tickets
 /// section: Upcoming (nearest journey pinned on top, the rest
-/// scrollable) and Old.
+/// scrollable) and Old (past journeys and cancelled tickets).
 class MyBookingsScreen extends StatefulWidget {
   const MyBookingsScreen({super.key});
 
@@ -154,7 +154,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> {
   }
 
   Widget _buildOld() {
-    if (_old.isEmpty) return _message('No past journeys');
+    if (_old.isEmpty) return _message('No past or cancelled journeys');
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.builder(

@@ -10,12 +10,18 @@ class SplitwiseSessionService {
   static const _cookieKey = 'splitwise_cookie';
   static const _csrfKey = 'splitwise_csrf_token';
   static const _baseUrl = 'https://secure.splitwise.com';
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  // The login keychain works without an Apple signing team.
+  final FlutterSecureStorage _storage = const FlutterSecureStorage(
+    mOptions: MacOsOptions(
+      accountName: 'finance_app_splitwise',
+      usesDataProtectionKeychain: false,
+    ),
+  );
 
   Future<bool> hasSession() async {
-    final values = await _storage.readAll();
-    return (values[_cookieKey] ?? '').isNotEmpty &&
-        (values[_csrfKey] ?? '').isNotEmpty;
+    final cookie = await _storage.read(key: _cookieKey);
+    final csrf = await _storage.read(key: _csrfKey);
+    return (cookie ?? '').isNotEmpty && (csrf ?? '').isNotEmpty;
   }
 
   Future<void> ensureAuthenticated(BuildContext context, {bool force = false}) async {
@@ -33,7 +39,11 @@ class SplitwiseSessionService {
     }
   }
 
-  Future<void> clear() => _storage.deleteAll();
+  /// Deletes only this session, not other features' saved values.
+  Future<void> clear() async {
+    await _storage.delete(key: _cookieKey);
+    await _storage.delete(key: _csrfKey);
+  }
 
   Future<http.Response> post(
     Uri url, {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../services/backup_scheduler_service.dart';
+import '../utils/platform_support.dart';
 import 'pending_backups_screen.dart';
 
 class BackupScheduleScreen extends StatefulWidget {
@@ -253,64 +254,66 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
                   ),
                   child: Column(
                     children: [
-                      SwitchListTile(
-                        value: _enabled,
-                        onChanged: _saving ? null : _toggleEnabled,
-                        title: const Text('Enable scheduled backups'),
-                        subtitle: const Text(
-                            "Backs up this device's data automatically at one or more times each day."),
-                      ),
-                      const Divider(height: 1),
-                      if (_times.isEmpty)
-                        const ListTile(
-                          title: Text('No times added'),
-                          subtitle: Text(
-                              'Add at least one time to enable scheduling.'),
-                        )
-                      else
-                        ..._times.asMap().entries.expand(
-                              (entry) => [
-                                ListTile(
-                                  enabled: !_saving,
-                                  title: Text('Backup time ${entry.key + 1}'),
-                                  subtitle: Text(_formatTime(entry.value)),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        tooltip: 'Edit time',
-                                        onPressed: _saving
-                                            ? null
-                                            : () =>
-                                                _pickTime(editIndex: entry.key),
-                                        icon: const Icon(Icons.edit_outlined),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Remove time',
-                                        onPressed: _saving
-                                            ? null
-                                            : () => _removeTime(entry.key),
-                                        icon: const Icon(
-                                            Icons.delete_outline_rounded),
-                                      ),
-                                    ],
+                      if (PlatformSupport.scheduledBackups) ...[
+                        SwitchListTile(
+                          value: _enabled,
+                          onChanged: _saving ? null : _toggleEnabled,
+                          title: const Text('Enable scheduled backups'),
+                          subtitle: const Text(
+                              "Backs up this device's data automatically at one or more times each day."),
+                        ),
+                        const Divider(height: 1),
+                        if (_times.isEmpty)
+                          const ListTile(
+                            title: Text('No times added'),
+                            subtitle: Text(
+                                'Add at least one time to enable scheduling.'),
+                          )
+                        else
+                          ..._times.asMap().entries.expand(
+                                (entry) => [
+                                  ListTile(
+                                    enabled: !_saving,
+                                    title: Text('Backup time ${entry.key + 1}'),
+                                    subtitle: Text(_formatTime(entry.value)),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: 'Edit time',
+                                          onPressed: _saving
+                                              ? null
+                                              : () =>
+                                                  _pickTime(editIndex: entry.key),
+                                          icon: const Icon(Icons.edit_outlined),
+                                        ),
+                                        IconButton(
+                                          tooltip: 'Remove time',
+                                          onPressed: _saving
+                                              ? null
+                                              : () => _removeTime(entry.key),
+                                          icon: const Icon(
+                                              Icons.delete_outline_rounded),
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                const Divider(height: 1),
-                              ],
-                            ),
-                      ListTile(
-                        enabled: !_saving,
-                        title: const Text('Add backup time'),
-                        trailing: const Icon(Icons.add_rounded),
-                        onTap: _saving ? null : () => _pickTime(),
-                      ),
-                      const Divider(height: 1),
-                      ListTile(
-                        title: const Text('Next run'),
-                        subtitle: Text(_formatNextRuns(_nextRunAts)),
-                      ),
-                      const Divider(height: 1),
+                                  const Divider(height: 1),
+                                ],
+                              ),
+                        ListTile(
+                          enabled: !_saving,
+                          title: const Text('Add backup time'),
+                          trailing: const Icon(Icons.add_rounded),
+                          onTap: _saving ? null : () => _pickTime(),
+                        ),
+                        const Divider(height: 1),
+                        ListTile(
+                          title: const Text('Next run'),
+                          subtitle: Text(_formatNextRuns(_nextRunAts)),
+                        ),
+                        const Divider(height: 1),
+                      ],
                       ListTile(
                         title: const Text('Last run'),
                         subtitle: Text(_formatDateTime(_lastRunAt)),
@@ -418,9 +421,11 @@ class _BackupScheduleScreenState extends State<BackupScheduleScreen> {
           ),
           const SizedBox(height: 8),
           Text(
-            _enabled
-                ? 'Scheduled ${_times.length} time(s) daily.'
-                : 'Scheduling is currently off.',
+            !PlatformSupport.scheduledBackups
+                ? 'Automatic backups run only on Android. Use Run backup now.'
+                : _enabled
+                    ? 'Scheduled ${_times.length} time(s) daily.'
+                    : 'Scheduling is currently off.',
             style: TextStyle(
               color: Colors.white.withValues(alpha: 0.9),
               fontSize: 14,

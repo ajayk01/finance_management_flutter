@@ -150,7 +150,9 @@ class PnrPassenger {
 
   String get statusUpper => status.trim().toUpperCase();
   bool get isConfirmed => statusUpper == 'CNF' || statusUpper == 'CONFIRMED';
-  bool get isCancelled => statusUpper == 'CAN' || statusUpper == 'CANCELLED';
+
+  /// CAN / CANCELLED, or "CAN/MOD" as Indian Railways reports it.
+  bool get isCancelled => statusUpper.startsWith('CAN');
   bool get isRac => statusUpper == 'RAC';
   bool get isWaitlisted => statusUpper.contains('WL');
 
@@ -211,8 +213,15 @@ class IrctcBooking {
   /// Departure time when known, else the journey date.
   DateTime? get startsAt => departureTime ?? journeyDate;
 
+  /// True when every passenger is cancelled; a partly cancelled ticket is
+  /// still a live journey.
+  bool get isCancelled =>
+      passengers.isNotEmpty && passengers.every((p) => p.isCancelled);
+
   /// Upcoming until the end of the travel day (or arrival, if later).
+  /// A cancelled ticket is never upcoming.
   bool isUpcoming(DateTime now) {
+    if (isCancelled) return false;
     final start = startsAt;
     if (start == null) return false;
     final endOfDay = DateTime(start.year, start.month, start.day, 23, 59, 59);
